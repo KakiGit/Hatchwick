@@ -13,6 +13,9 @@
 <p align="center">
   <img src="assets/hatchwick.gif" alt="Hatchwick demo: Mochi hatches and grows from Egg to Elder, plays Catch the Stars, and sleeps under the stars in the terminal." width="1000">
 </p>
+<p align="center">
+  <img src="assets/hatchwick-delve.gif" alt="Hatchwick Delve battle and loot reveal: Mochi kites swarms on an endless biome map with orbiting weapons, then a victory ceremony drops an Epic bow and a Legendary chime through rarity-coloured light beams, shockwaves, rays, sparkles, and confetti." width="1000">
+</p>
 
 > **Hatch** a new companion. Raise it through six life stages. Gear up in the Depot. **Delve** into an endless biome world for survivor-style battles and Epic loot. Then hit `V` and spin your companion in a real-time 3D Studio — right inside your terminal.
 
@@ -75,10 +78,6 @@ view.render(&mesh, &Camera::default(), Rgb::hex(0x1B1430));
 | 🕰️ **Forgiving offline time** | Needs decay at half speed while you are away (capped at 8h); age keeps moving; crash-safe atomic saves with backup recovery. |
 | 🪶 **Tiny and fast** | Written in Rust 2024 with original pixel art and **one direct dependency** (`crossterm`). |
 | 🧊 **3D Studio + engine** | Mouse-draggable 3D companion, GPU/CPU renderer, HD quadrant pixels, and a reusable shell game engine. |
-
-<p align="center">
-  <img src="assets/hatchwick-delve.gif" alt="Hatchwick Delve battle and loot reveal: Mochi kites swarms on an endless biome map with orbiting weapons, then a victory ceremony drops an Epic bow and a Legendary chime through rarity-coloured light beams, shockwaves, rays, sparkles, and confetti." width="1000">
-</p>
 
 ---
 

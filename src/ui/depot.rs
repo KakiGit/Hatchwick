@@ -1,7 +1,9 @@
 use crossterm::style::Color as C;
 
 use crate::app::App;
-use crate::game::items::{DEPOT_COLS, DEPOT_ROWS, EffectiveItem, Item, ItemKind, Rarity, Stats};
+use crate::game::items::{
+    DEPOT_COLS, DEPOT_ROWS, Depot, EffectiveItem, Item, ItemKind, Rarity, Stats,
+};
 
 use super::item_art;
 use super::pixel::{PixelCanvas, Rgb};
@@ -10,6 +12,7 @@ use super::{
 };
 
 const SLOT_BG: Rgb = Rgb::hex(0x403060);
+const SLOT_WORN: Rgb = Rgb::hex(0x5D4C2F);
 const SLOT_CURSOR: Rgb = Rgb::hex(0x7055A0);
 const SLOT_HELD: Rgb = Rgb::hex(0x8F6A3F);
 const SLOT_EMPTY: Rgb = Rgb::hex(0x33264E);
@@ -61,9 +64,9 @@ pub(crate) fn draw_depot(canvas: &mut Canvas, app: &App) {
     }
 
     let footer = if compact {
-        "WASD Move  Enter Pick/Swap  X Drop  Esc Back"
+        "WASD Move Enter Pick/Swap E Wear X Drop Esc"
     } else {
-        "WASD / Arrows move   Enter pick up / place   X discard   Esc back"
+        "WASD/Arrows Move  Enter Pick/Place  E Wear  X Drop  Esc Back"
     };
     super::draw_footer_line(canvas, h - 1, footer, BAR_MUTED, false);
 }
@@ -117,10 +120,13 @@ fn draw_grid(
             let slot = (row * DEPOT_COLS as i32 + col) as usize;
             let x = grid_x + col * (slot_w + gap);
             let y = grid_y + row * (slot_h + gap);
+            let worn = depot.worn_slot_of(slot).is_some();
             let bg_rgb = if held == Some(slot) {
                 SLOT_HELD
             } else if cursor == slot {
                 SLOT_CURSOR
+            } else if worn {
+                SLOT_WORN
             } else if depot.get(slot).is_some() {
                 SLOT_BG
             } else {
@@ -133,6 +139,9 @@ fn draw_grid(
                 let (glyph, ink) = rarity_badge(item.rarity);
                 if !glyph.is_empty() {
                     canvas.text_on(x + slot_w - 1, y, glyph, ink, bg, true);
+                }
+                if worn {
+                    canvas.text_on(x + slot_w - 1, y + slot_h - 1, "♥", BAR_GOLD, bg, true);
                 }
             }
             if cursor == slot {
@@ -247,6 +256,29 @@ fn draw_details(
             false,
             rarity_ink(item.rarity),
         );
+        if let Some(wears) = app.game().depot().worn_slot_of(app.depot_cursor) {
+            push_lines(
+                canvas,
+                &mut row,
+                bottom,
+                inner_x,
+                inner_w,
+                &format!("♥ Worn as {}", Depot::wear_name(wears)),
+                true,
+                rgb_gold(),
+            );
+        } else {
+            push_lines(
+                canvas,
+                &mut row,
+                bottom,
+                inner_x,
+                inner_w,
+                "Not worn · press E to wear",
+                false,
+                rgb_pink(),
+            );
+        }
         if let Some(effective) = effective {
             draw_item_stats(
                 canvas, &mut row, bottom, inner_x, inner_w, &effective, compact,
@@ -340,6 +372,9 @@ fn draw_preview(
     if !glyph.is_empty() {
         canvas.text_on(bx + box_w - 1, y, glyph, ink, bg, true);
     }
+    if app.game().depot().worn_slot_of(app.depot_cursor).is_some() {
+        canvas.text_on(bx, y, "♥", rgb_gold(), bg, true);
+    }
 }
 
 fn draw_compact_details(
@@ -353,18 +388,23 @@ fn draw_compact_details(
     if let Some(item) = app.game().depot().get(app.depot_cursor) {
         let effective = app.game().depot().effective(app.depot_cursor);
         push_lines(canvas, row, bottom, x, width, &item.name, true, INK);
+        let worn = app.game().depot().worn_slot_of(app.depot_cursor);
+        let subline = match worn {
+            Some(_) => format!("{} {} ♥", item.rarity.label(), item.kind.label()),
+            None => format!(
+                "{} {} #{}",
+                item.rarity.label(),
+                item.kind.label(),
+                app.depot_cursor + 1
+            ),
+        };
         push_lines(
             canvas,
             row,
             bottom,
             x,
             width,
-            &format!(
-                "{} {} #{}",
-                item.rarity.label(),
-                item.kind.label(),
-                app.depot_cursor + 1
-            ),
+            &subline,
             false,
             rarity_ink(item.rarity),
         );
@@ -390,6 +430,18 @@ fn draw_compact_details(
             false,
             INK,
         );
+        if !app.depot_message.is_empty() && *row < bottom {
+            push_lines(
+                canvas,
+                row,
+                bottom,
+                x,
+                width,
+                &app.depot_message,
+                false,
+                rgb_pink(),
+            );
+        }
     } else {
         push_lines(canvas, row, bottom, x, width, "Empty cubby.", true, INK);
         push_lines(

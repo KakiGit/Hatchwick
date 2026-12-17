@@ -165,6 +165,20 @@ fn draw_player(pixels: &mut PixelCanvas, battle: &Battle, cam_x: f64, cam_y: f64
             pixels.set(left + col as i32, top + row as i32, color);
         }
     }
+    for (slot, worn) in battle.worn.iter().enumerate() {
+        let Some((appearance, kind)) = worn else {
+            continue;
+        };
+        match slot {
+            1 => {
+                item_art::draw_icon_centered(pixels, appearance, *kind, px, py - 7, 5, 1);
+            }
+            2 => {
+                item_art::draw_icon_centered(pixels, appearance, *kind, px + 7, py, 5, 1);
+            }
+            _ => {}
+        }
+    }
     let equipped: Vec<_> = battle
         .weapons
         .iter()

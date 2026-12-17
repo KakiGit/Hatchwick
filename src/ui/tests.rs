@@ -351,7 +351,8 @@ fn depot_and_battle_screens_render_at_all_sizes() {
     assert!(text.contains("DEPOT"));
     assert!(text.contains(&item_name));
     assert!(text.contains("Aura:"));
-    assert!(text.contains("WASD / Arrows move"));
+    assert!(text.contains("WASD/Arrows Move"));
+    assert!(text.contains("E Wear"));
     let compact = screen_text(&render(&app, 50, 13));
     assert!(compact.contains("DEPOT"));
     assert!(!compact.contains("Terminal too small"));
@@ -397,4 +398,23 @@ fn depot_and_battle_screens_render_at_all_sizes() {
     assert!(!result_compact.contains("Terminal too small"));
     assert_eq!(app.game().depot().item_count(), 4);
     assert!(app.game().depot().item_count() <= DEPOT_SLOTS);
+}
+
+#[test]
+fn hearth_scene_previews_worn_gear_on_the_character() {
+    let (_dir, store) = temp_store();
+    let mut plain = child_game();
+    plain.depot = crate::game::Depot::empty();
+    store.save(&plain, 100).expect("save plain");
+    let plain_app = App::new(store.clone(), 100, 1);
+    let plain_canvas = render(&plain_app, 80, 24);
+
+    let mut geared = child_game();
+    geared.depot = crate::game::Depot::starter(77);
+    assert!(geared.depot.worn[0].is_some());
+    assert!(geared.depot.worn[1].is_some());
+    store.save(&geared, 100).expect("save geared");
+    let geared_app = App::new(store.clone(), 100, 1);
+    let geared_canvas = render(&geared_app, 80, 24);
+    assert_ne!(plain_canvas.cells(), geared_canvas.cells());
 }

@@ -595,3 +595,54 @@ fn legacy_terminals_can_tap_the_mini_basket_once() {
     }
     assert!(app.mini().expect("mini").player < start - 1);
 }
+
+#[test]
+fn battle_direction_changes_immediately_on_legacy_terminals() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    app.set_reliable_release(false);
+    press(&mut app, KeyCode::Char('b'), 100);
+    press(&mut app, KeyCode::Char('y'), 100);
+    let start_x = app.battle().expect("battle").player_x;
+
+    app.handle_key(key(KeyCode::Char('d')), 100);
+    for _ in 0..10 {
+        app.tick(0.05, 100);
+    }
+    let right_x = app.battle().expect("battle").player_x;
+    assert!(
+        right_x - start_x > 4.0,
+        "fresh press should move continuously"
+    );
+
+    // No release event: pressing the opposite direction must take over at once.
+    app.handle_key(key(KeyCode::Char('a')), 100);
+    for _ in 0..4 {
+        app.tick(0.05, 100);
+    }
+    let left_x = app.battle().expect("battle").player_x;
+    assert!(
+        left_x < right_x - 1.0,
+        "new direction should win immediately"
+    );
+}
+
+#[test]
+fn depot_e_key_wears_and_removes_gear_and_saves() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('d'), 100);
+    assert_eq!(app.mode(), Mode::Depot);
+    let cursor = app.depot_cursor;
+    assert!(app.game().depot().worn_slot_of(cursor).is_some());
+    press(&mut app, KeyCode::Char('e'), 100);
+    assert!(app.game().depot().worn_slot_of(cursor).is_none());
+    assert!(app.depot_message.contains("Took off"));
+    assert_eq!(&load(&store).game, app.game());
+    press(&mut app, KeyCode::Char('e'), 100);
+    assert!(app.game().depot().worn_slot_of(cursor).is_some());
+    assert!(app.depot_message.contains("Wore"));
+    assert_eq!(&load(&store).game, app.game());
+}

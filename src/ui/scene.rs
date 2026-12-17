@@ -4,6 +4,7 @@ use crate::app::{Effect, EffectKind};
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, Stage};
 
 use super::Canvas;
+use super::item_art;
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::sprites::{PetSprite, sprite_for};
 
@@ -213,6 +214,7 @@ pub(crate) fn draw_scene(
     );
     if game.alive && game.stage != Stage::Egg {
         draw_fairy(&mut pixels, pet, ambient_t);
+        draw_worn_gear(&mut pixels, game, pet, ambient_t, reduce_motion);
     }
     if !game.alive {
         draw_halo(&mut pixels, pet, &sprite);
@@ -779,6 +781,52 @@ fn paint_art_pixel(pixels: &mut PixelCanvas, x: i32, y: i32, scale: i32, color: 
 fn blinking(t: f64) -> bool {
     let phase = (t + 0.7) % 4.3;
     phase > 4.12
+}
+
+fn draw_worn_gear(
+    pixels: &mut PixelCanvas,
+    game: &Game,
+    pet: Metrics,
+    ambient_t: f64,
+    reduce_motion: bool,
+) {
+    let s = pet.scale;
+    let sf = f64::from(s);
+    let icon_size = if pet.base_top < 8 * s { 5 } else { 7 };
+    let bob = if reduce_motion {
+        0
+    } else {
+        (ambient_t * 2.1).sin().mul_add(1.0 * sf, 0.0).round() as i32
+    };
+    let half_w = pet.width / 2;
+
+    if let Some(item) = game.depot().worn_item(0) {
+        let sway = if reduce_motion {
+            0
+        } else {
+            (ambient_t * 0.8).cos().mul_add(1.5 * sf, 0.0).round() as i32
+        };
+        let cx = pet.center_x - half_w - (4.0 * sf).round() as i32 + sway;
+        let cy = pet.base_top + (f64::from(pet.height) * 0.50) as i32 + bob;
+        item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
+    }
+    if let Some(item) = game.depot().worn_item(1) {
+        let icon_px = icon_size * s;
+        let top = (pet.base_top - icon_px - s).max(2);
+        let cx = pet.center_x;
+        let cy = top + icon_px / 2;
+        item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
+    }
+    if let Some(item) = game.depot().worn_item(2) {
+        let sway = if reduce_motion {
+            0
+        } else {
+            (ambient_t * 0.8 + PI).cos().mul_add(1.5 * sf, 0.0).round() as i32
+        };
+        let cx = pet.center_x + half_w + (4.0 * sf).round() as i32 + sway;
+        let cy = pet.base_top + (f64::from(pet.height) * 0.42) as i32 - bob;
+        item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
+    }
 }
 
 fn draw_fairy(pixels: &mut PixelCanvas, pet: Metrics, ambient_t: f64) {

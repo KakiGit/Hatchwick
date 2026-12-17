@@ -69,8 +69,9 @@ impl Hold {
             true
         } else if allow_grace {
             // Legacy terminals send auto-repeat presses but no key-up event.
-            // Give a fresh tap a short nudge, then wait for auto-repeat.
-            if self.age > 0.20 {
+            // Keep continuous movement alive long enough to bridge the OS
+            // repeat delay, then auto-repeat events keep refreshing it.
+            if self.age > 0.85 {
                 self.release();
                 false
             } else {
@@ -110,6 +111,15 @@ impl Holds {
         let Some(direction) = Self::direction(code) else {
             return false;
         };
+        // The newest direction wins immediately. This prevents a stale
+        // opposite hold on terminals that never deliver key-up events from
+        // cancelling movement after a direction change.
+        match direction {
+            0 => self.right.release(),
+            1 => self.left.release(),
+            2 => self.down.release(),
+            _ => self.up.release(),
+        }
         let hold = match direction {
             0 => &mut self.left,
             1 => &mut self.right,
@@ -738,6 +748,14 @@ impl App {
                     self.depot_message = "Empty cubby.".to_string();
                 }
             }
+            KeyCode::Char('e' | 'E') => match self.game.depot_mut().equip(self.depot_cursor) {
+                Ok(message) => {
+                    self.depot_message = message;
+                    self.autosave = 0.0;
+                    self.save_now(now);
+                }
+                Err(message) => self.depot_message = message,
+            },
             KeyCode::Char('x' | 'X') | KeyCode::Delete | KeyCode::Backspace => {
                 if self.game.depot_mut().remove(self.depot_cursor).is_some() {
                     if self.depot_held == Some(self.depot_cursor) {

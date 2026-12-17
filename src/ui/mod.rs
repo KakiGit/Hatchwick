@@ -68,10 +68,7 @@ const HELP_ROWS: &[(&str, bool)] = &[
         false,
     ),
     (" [8] Pet        raises bond and a little happiness", false),
-    (
-        " [B] Battle     survivor-style Delve   [D] Depot  arrange gear",
-        false,
-    ),
+    (" [B] Battle Delve  [D] Depot arrange  [E] Wear gear", false),
     ("LIFE", true),
     (
         " Egg 1m > Baby 10m > Child 1h > Teen 4h > Adult 24h > Elder 48h",
@@ -104,7 +101,7 @@ const COMPACT_HELP_ROWS: &[(&str, bool)] = &[
     ("CARE", true),
     (" 1 Meal  2 Treat  3 Play  4 Clean", false),
     (" 5 Sleep  6 Medicine  7 Train  8 Pet", false),
-    (" [B] Battle  [D] Depot  [H] Help", false),
+    (" [B] Battle  [D] Depot  [E] Wear", false),
     ("LIFE", true),
     (" Egg>Baby>Child>Teen>Adult>Elder (48h)", false),
     (" Neglect causes illness and care mistakes.", false),

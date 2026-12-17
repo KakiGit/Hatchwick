@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 
 use crate::game::Game;
 use crate::game::biome::BiomeMap;
-use crate::game::items::{Appearance, Depot, Stats};
+use crate::game::items::{Appearance, Depot, ItemKind, Stats};
 use crate::rng::Rng;
 
 pub const BATTLE_DURATION: f64 = 45.0;
@@ -165,6 +165,7 @@ pub struct Battle {
     pub seed: u64,
     pub rng: Rng,
     pub map: BiomeMap,
+    pub worn: [Option<(Appearance, ItemKind)>; 3],
     pub state: BattleState,
     pub time: f64,
     pub player_x: f64,
@@ -196,6 +197,11 @@ impl Battle {
         let stats = character.stats.plus(item_stats);
         let max_hp = f64::from(stats.health.max(1));
         let weapons = build_weapons(depot, &character.stats, &stats);
+        let worn = std::array::from_fn(|slot| {
+            depot
+                .worn_item(slot)
+                .map(|item| (item.appearance, item.kind))
+        });
         let map = BiomeMap::generate(seed ^ 0x51A7_E123_4567_89AB);
         let spawn_x = f64::from(map.width() / 2);
         let spawn_y = f64::from(map.height() / 2);
@@ -203,6 +209,7 @@ impl Battle {
             seed,
             rng: Rng::from_seed(seed ^ 0xD31B_0001_CAFE_BABE),
             map,
+            worn,
             state: BattleState::Running,
             time: 0.0,
             player_x: spawn_x,

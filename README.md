@@ -66,6 +66,7 @@ Tested on Linux in tmux at 50x13, 80x24, and 120x40 (sprites double in scale on 
 | `7` | Train: raises discipline (Child or older) |
 | `8` | Pet: raises bond and a little happiness |
 | `D` / `I` | Depot: open the 4x3 gear grid and inspect/arrange items |
+| `E` | Depot: wear or remove the selected item (Weapon / Head / Charm) |
 | `W` / `A` / `S` / `D` or arrows | Delve: move your companion; Depot: move the cubby cursor |
 | `Enter` / `Space` | Delve: start from confirm / return from results; Depot: pick up, place, or swap an item |
 | `H` / `?` | Help |
@@ -78,7 +79,7 @@ Tested on Linux in tmux at 50x13, 80x24, and 120x40 (sprites double in scale on 
 
 All actions explain themselves in the bottom hint line if your pet cannot do it. In a quit or Delve confirmation prompt, `Y` / `Enter` confirms and `N` / `Q` / `Esc` goes back; `Ctrl-C` opens the quit confirmation. Set `HATCHWICK_REDUCED_MOTION=1` to calm ambient animations.
 
-Held movement now supports continuous steering: modern terminals using the Kitty keyboard protocol receive real key-up events, while legacy terminals fall back to auto-repeat timing so a tap moves one step and holding repeats smoothly. In the Delve results screen, `Enter` or `Esc` returns to Hatchwick with any loot already stored in your Depot.
+Held movement now supports continuous steering: modern terminals using the Kitty keyboard protocol receive real key-up events, while legacy terminals keep fresh presses alive long enough to bridge auto-repeat timing. In the Delve, the newest direction always wins immediately so changing from left to right (or any direction change) never waits for an old key timeout. In the Delve results screen, `Enter` or `Esc` returns to Hatchwick with any loot already stored in your Depot.
 
 ## How the pet works
 
@@ -111,12 +112,19 @@ Press `B` in Hearth mode and confirm to enter the Delve. The battle is a top-dow
   <img src="assets/depot-items.png" alt="The Hatchwick Depot showing ten procedurally generated weapons and decor, each with a distinct pixel-art shape and palette, rarity markers, and a large preview of the selected item." width="800">
 </p>
 
-- **Generated gear:** every weapon and decor has a seed-derived name, rarity, 9x9 pixel appearance (one of 8 archetypes per kind, 8 color patterns, and a 3-color palette drawn from 16 colors, downsampled to 5x5 on compact 50x13 screens), stats (`ATK`, `DEF`, `HP`, `SPD`, `CRIT`, `HASTE`), and an adjacency aura.
-- **Visible everywhere:** item icons appear in Depot cubbies with rarity markers, a larger preview fills the top of the selected-item detail panel, and equipped weapons orbit your companion in the Delve.
+- **Generated gear:** every weapon and decor has a seed-derived name, rarity (`Normal`, `Rare`, `Epic`, `Legendary`), 9x9 pixel appearance (one of 8 archetypes per kind, 8 color patterns, and a 3-color palette drawn from 16 colors, downsampled to 5x5 on compact 50x13 screens), stats (`ATK`, `DEF`, `HP`, `SPD`, `CRIT`, `HASTE`), and an adjacency aura.
+- **Visible everywhere:** item icons appear in Depot cubbies with rarity markers, a larger preview fills the top of the selected-item detail panel, worn items appear directly on your companion in Hearth mode (weapon at the side, Head decor above the head, Charm decor floating beside), and equipped weapons orbit your companion in the Delve.
 - **Rarity markers:** Rare shows `◆`, Epic `★`, and Legendary `✦` on the item icon; names and stats also reflect the roll.
+
+<p align="center">
+  <img src="assets/hearth-worn.png" alt="Hatchwick Hearth mode showing the companion wearing a generated weapon at its side, a Head decor above its head, and a Charm floating beside it." width="800">
+</p>
+
+- **Worn gear changes your companion:** press `E` on an item in the Depot to wear or remove it. The Hearth scene draws the worn weapon, Head decor, and Charm decor directly on/around the pet, so collecting and wearing better-looking gear is immediately visible.
 - **Weapons** auto-fire in the Delve: blades/axes/spears swing in melee; bows/wands/staves fire projectiles. Weapon rate, damage, and crit scale with stats.
 - **Decor** provides support stats and auras. Auras boost adjacent items only when the target type matches (all adjacent, adjacent weapons, or adjacent decor), Backpack Battles-style.
 - **Arrange:** open `D`, move the cursor, `Enter` to pick up, move again, `Enter` to place or swap. The detail panel shows base, bonus, and effective stats for the selected cubby. Swaps save immediately.
+- **Wear gear:** press `E` on a selected item to toggle it worn. Weapons use the **Weapon** visual slot; decor fills **Head** then **Charm**. Starter gear is worn automatically, older saves auto-wear their first weapon and decor, and worn gear is marked with a warm slot tint, `♥` badge, and Hearth character preview. Worn state follows items when they are swapped and saves immediately.
 - **Hatch characters:** each new generation rolls a palette, trait, and base stats from its seed; adult forms keep their distinct art while inheriting the character tint.
 
 ## Saves
@@ -192,7 +200,7 @@ python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
 
-There are 116 tests (112 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, generated item appearance/stats/synergies, pixel-icon uniqueness and palette/pattern differentiation (70+/80 unique icons across random rolls), depot arrangement and persistence, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
+There are 120 tests (116 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, battle direction changes on legacy terminals, generated item appearance/stats/synergies, pixel-icon uniqueness and palette/pattern differentiation (70+/80 unique icons across random rolls), depot arrangement/wearing/persistence and worn-gear Hearth preview, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
 
 ## Support
 

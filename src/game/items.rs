@@ -10,6 +10,7 @@ use crate::rng::Rng;
 pub const DEPOT_COLS: usize = 4;
 pub const DEPOT_ROWS: usize = 3;
 pub const DEPOT_SLOTS: usize = DEPOT_COLS * DEPOT_ROWS;
+pub const WEAR_SLOTS: usize = 3;
 pub const ITEM_PALETTE_LEN: usize = 16;
 pub const WEAPON_SHAPES: u8 = 8;
 pub const DECOR_SHAPES: u8 = 8;
@@ -55,7 +56,7 @@ pub enum Rarity {
 impl Rarity {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Common => "Common",
+            Self::Common => "Normal",
             Self::Rare => "Rare",
             Self::Epic => "Epic",
             Self::Legendary => "Legendary",
@@ -437,6 +438,8 @@ pub struct EffectiveItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Depot {
     pub slots: [Option<Item>; DEPOT_SLOTS],
+    /// Index of the depot slot worn in each visual slot (Weapon, Head, Charm).
+    pub worn: [Option<usize>; WEAR_SLOTS],
 }
 
 impl Default for Depot {
@@ -449,11 +452,12 @@ impl Depot {
     pub fn empty() -> Self {
         Self {
             slots: std::array::from_fn(|_| None),
+            worn: [None; WEAR_SLOTS],
         }
     }
 
     /// A fresh companion starts with one weapon and one decor placed next to
-    /// each other, so the depot already hints at adjacency bonuses.
+    /// each other, and both are worn so the Hearth preview shows gear at once.
     pub fn starter(seed: u64) -> Self {
         let mut rng = Rng::from_seed(seed ^ 0xBADC_0FFE_E123_4567);
         let weapon = Item::random(&mut rng, ItemKind::Weapon, Rarity::Common);
@@ -461,7 +465,73 @@ impl Depot {
         let mut depot = Self::empty();
         depot.slots[5] = Some(weapon);
         depot.slots[6] = Some(decor);
+        depot.worn[0] = Some(5);
+        depot.worn[1] = Some(6);
         depot
+    }
+
+    pub fn wear_name(wear_slot: usize) -> &'static str {
+        match wear_slot {
+            0 => "Weapon",
+            1 => "Head",
+            2 => "Charm",
+            _ => "Gear",
+        }
+    }
+
+    pub fn worn_item(&self, wear_slot: usize) -> Option<&Item> {
+        self.worn
+            .get(wear_slot)
+            .copied()
+            .flatten()
+            .and_then(|slot| self.get(slot))
+    }
+
+    pub fn worn_slot_of(&self, depot_slot: usize) -> Option<usize> {
+        self.worn.iter().position(|slot| *slot == Some(depot_slot))
+    }
+
+    /// Toggle the selected depot item on/off the character's visual slots.
+    pub fn equip(&mut self, depot_slot: usize) -> Result<String, String> {
+        let Some(item) = self.get(depot_slot) else {
+            return Err("Nothing to wear.".to_string());
+        };
+        let name = item.name.clone();
+        let kind = item.kind;
+        if let Some(wear_slot) = self.worn_slot_of(depot_slot) {
+            self.worn[wear_slot] = None;
+            return Ok(format!("Took off {name}."));
+        }
+        let target = match kind {
+            ItemKind::Weapon => 0,
+            ItemKind::Decor => {
+                if self.worn[1].is_none() {
+                    1
+                } else if self.worn[2].is_none() {
+                    2
+                } else {
+                    1
+                }
+            }
+        };
+        self.worn[target] = Some(depot_slot);
+        Ok(format!("Wore {name} as {}.", Self::wear_name(target)))
+    }
+
+    fn default_worn(&self) -> [Option<usize>; WEAR_SLOTS] {
+        let mut worn = [None; WEAR_SLOTS];
+        let mut decor_slot = 1;
+        for (slot, item) in self.items() {
+            match item.kind {
+                ItemKind::Weapon if worn[0].is_none() => worn[0] = Some(slot),
+                ItemKind::Decor if decor_slot < WEAR_SLOTS => {
+                    worn[decor_slot] = Some(slot);
+                    decor_slot += 1;
+                }
+                _ => {}
+            }
+        }
+        worn
     }
 
     pub fn get(&self, slot: usize) -> Option<&Item> {
@@ -490,11 +560,26 @@ impl Depot {
     }
 
     pub fn remove(&mut self, slot: usize) -> Option<Item> {
-        self.slots.get_mut(slot)?.take()
+        if slot >= DEPOT_SLOTS {
+            return None;
+        }
+        for worn in &mut self.worn {
+            if *worn == Some(slot) {
+                *worn = None;
+            }
+        }
+        self.slots[slot].take()
     }
 
     pub fn swap(&mut self, a: usize, b: usize) {
         if a < DEPOT_SLOTS && b < DEPOT_SLOTS && a != b {
+            for worn in &mut self.worn {
+                *worn = match *worn {
+                    Some(slot) if slot == a => Some(b),
+                    Some(slot) if slot == b => Some(a),
+                    other => other,
+                };
+            }
             self.slots.swap(a, b);
         }
     }
@@ -598,36 +683,92 @@ impl Depot {
                 item.rarity.token()
             );
         }
+        out.push_str("|w=");
+        let mut first = true;
+        for (wear_slot, depot_slot) in self.worn.iter().enumerate() {
+            let Some(depot_slot) = depot_slot else {
+                continue;
+            };
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let _ = write!(out, "{wear_slot}:{depot_slot}");
+        }
         out
     }
 
     pub fn decode(text: &str) -> Result<Self, String> {
+        let (items_part, worn_part) = match text.split_once('|') {
+            Some((items, extra)) => (items, Some(extra)),
+            None => (text, None),
+        };
         let mut depot = Self::empty();
-        if text.trim().is_empty() {
-            return Ok(depot);
+        if !items_part.trim().is_empty() {
+            for token in items_part.split(',') {
+                let parts: Vec<&str> = token.split(':').collect();
+                if parts.len() != 4 {
+                    return Err("invalid depot entry".to_string());
+                }
+                let slot: usize = parts[0]
+                    .parse()
+                    .map_err(|_| "invalid depot slot".to_string())?;
+                if slot >= DEPOT_SLOTS {
+                    return Err("depot slot out of range".to_string());
+                }
+                if depot.slots[slot].is_some() {
+                    return Err("duplicate depot slot".to_string());
+                }
+                let seed: u64 = parts[1]
+                    .parse()
+                    .map_err(|_| "invalid item seed".to_string())?;
+                let kind = ItemKind::from_token(parts[2])
+                    .ok_or_else(|| "invalid item kind".to_string())?;
+                let rarity = Rarity::from_token(parts[3])
+                    .ok_or_else(|| "invalid item rarity".to_string())?;
+                depot.slots[slot] = Some(Item::from_parts(seed, kind, rarity));
+            }
         }
-        for token in text.split(',') {
-            let parts: Vec<&str> = token.split(':').collect();
-            if parts.len() != 4 {
-                return Err("invalid depot entry".to_string());
+        match worn_part {
+            None => {
+                depot.worn = depot.default_worn();
             }
-            let slot: usize = parts[0]
-                .parse()
-                .map_err(|_| "invalid depot slot".to_string())?;
-            if slot >= DEPOT_SLOTS {
-                return Err("depot slot out of range".to_string());
+            Some(extra) => {
+                let worn_text = extra
+                    .strip_prefix("w=")
+                    .ok_or_else(|| "invalid worn gear field".to_string())?;
+                if !worn_text.trim().is_empty() {
+                    for token in worn_text.split(',') {
+                        let parts: Vec<&str> = token.split(':').collect();
+                        if parts.len() != 2 {
+                            return Err("invalid worn gear entry".to_string());
+                        }
+                        let wear_slot: usize = parts[0]
+                            .parse()
+                            .map_err(|_| "invalid worn slot".to_string())?;
+                        let depot_slot: usize = parts[1]
+                            .parse()
+                            .map_err(|_| "invalid worn depot slot".to_string())?;
+                        if wear_slot >= WEAR_SLOTS
+                            || depot_slot >= DEPOT_SLOTS
+                            || depot.worn[wear_slot].is_some()
+                        {
+                            return Err("invalid worn gear entry".to_string());
+                        }
+                        let Some(item) = depot.get(depot_slot) else {
+                            return Err("worn gear must be in the depot".to_string());
+                        };
+                        let valid_kind = match wear_slot {
+                            0 => item.kind == ItemKind::Weapon,
+                            _ => item.kind == ItemKind::Decor,
+                        };
+                        if !valid_kind {
+                            return Err("worn gear does not fit that slot".to_string());
+                        }
+                        depot.worn[wear_slot] = Some(depot_slot);
+                    }
+                }
             }
-            if depot.slots[slot].is_some() {
-                return Err("duplicate depot slot".to_string());
-            }
-            let seed: u64 = parts[1]
-                .parse()
-                .map_err(|_| "invalid item seed".to_string())?;
-            let kind =
-                ItemKind::from_token(parts[2]).ok_or_else(|| "invalid item kind".to_string())?;
-            let rarity =
-                Rarity::from_token(parts[3]).ok_or_else(|| "invalid item rarity".to_string())?;
-            depot.slots[slot] = Some(Item::from_parts(seed, kind, rarity));
         }
         Ok(depot)
     }
@@ -814,5 +955,35 @@ mod tests {
         assert!(a.stats.health >= 18);
         assert!(a.palette < 6);
         assert_ne!(format!("{a:?}"), format!("{b:?}"));
+    }
+}
+
+#[cfg(test)]
+mod wear_tests {
+    use super::*;
+
+    #[test]
+    fn worn_gear_roundtrips_and_follows_swaps_and_removals() {
+        let mut depot = Depot::starter(5);
+        assert_eq!(depot.worn, [Some(5), Some(6), None]);
+        depot.slots[7] = Some(Item::from_parts(999, ItemKind::Decor, Rarity::Rare));
+        let msg = depot.equip(7).expect("wear decor");
+        assert!(msg.contains("Charm"));
+        assert_eq!(depot.worn[2], Some(7));
+        let decoded = Depot::decode(&depot.encode()).expect("decode");
+        assert_eq!(decoded, depot);
+        assert!(decoded.worn_item(1).is_some());
+
+        depot.swap(5, 0);
+        assert_eq!(depot.worn[0], Some(0));
+        let msg = depot.equip(0).expect("toggle off");
+        assert!(msg.contains("Took off"));
+        assert_eq!(depot.worn[0], None);
+        depot.remove(6);
+        assert_eq!(depot.worn[1], None);
+
+        let old = "5:123:weapon:common,6:456:decor:rare";
+        let legacy = Depot::decode(old).expect("old depot loads");
+        assert_eq!(legacy.worn, [Some(5), Some(6), None]);
     }
 }

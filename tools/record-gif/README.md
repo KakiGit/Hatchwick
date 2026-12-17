@@ -1,6 +1,9 @@
 # README GIF recorder
 
-Builds `assets/hatchwick.gif`: a 1000 × 420, 25 fps, ~33-second looping tour of Hatchwick. It is a deterministic capture of the real `App` + `ui::render` at 100 × 21 cells, with chapter ribbons and an outro card drawn by the compositor.
+Builds two deterministic 1000 × 420, 25 fps README GIFs from the real `App` + `ui::render` at 100 × 21 cells:
+
+- `assets/hatchwick.gif` — ~33-second lifecycle tour with chapter ribbons and an outro card
+- `assets/hatchwick-delve.gif` — ~14-second Delve battle + loot-reveal showcase, focused on the Epic + Legendary drop ceremony
 
 ## Requirements
 
@@ -10,8 +13,14 @@ Builds `assets/hatchwick.gif`: a 1000 × 420, 25 fps, ~33-second looping tour of
 
 ```sh
 python3 -m pip install -r tools/record-gif/requirements.txt
+
+# Lifecycle demo
 cargo run --release --features demo-recorder --bin record-demo -- target/demo-frames
 python3 tools/record-gif/build_gif.py
+
+# Delve battle + loot reveal
+cargo run --release --features demo-recorder --bin record-demo -- --battle target/battle-frames
+python3 tools/record-gif/build_battle_gif.py
 ```
 
 Useful options:
@@ -19,6 +28,7 @@ Useful options:
 ```sh
 # Only render check frames + contact-sheet.png into target/demo-preview, skip encoding
 python3 tools/record-gif/build_gif.py --preview
+python3 tools/record-gif/build_battle_gif.py --preview
 
 # Try a different palette size or output path
 python3 tools/record-gif/build_gif.py --max-colors 128 --out /tmp/hatchwick.gif
@@ -26,10 +36,11 @@ python3 tools/record-gif/build_gif.py --max-colors 128 --out /tmp/hatchwick.gif
 
 ## How it works
 
-1. **`src/recorder.rs`** (compiled only with `--features demo-recorder`) drives the real app with synthetic key presses and ticks: cracked egg → hatch → Baby meal/pet → Child evolve/clean → Teen evolve → a finished 4.5-second Catch the Stars round → Adult Spark/Dewdrop/Pebble → Elder → night sleep and sunrise → outro. It writes:
-   - `target/demo-frames/frames.bin`: 13 bytes per cell (`char`, `fg`, `bg`, `bold`), 100 × 21 cells per frame, 25 frames per second
-   - `target/demo-frames/manifest.json`: frame count and named beat markers
-2. **`build_gif.py`** rasterizes each cell grid at 10 × 20 px per cell:
+1. **`src/recorder.rs`** (compiled only with `--features demo-recorder`) drives the real app with synthetic key presses and ticks.
+   - Default mode: cracked egg → hatch → Baby meal/pet → Child evolve/clean → Teen evolve → a finished 4.5-second Catch the Stars round → Adult Spark/Dewdrop/Pebble → Elder → night sleep and sunrise → outro.
+   - `--battle` mode: a geared adult with Epic/Legendary gear kites a late-game Delve swarm on the endless biome map, finishes the run with an Epic weapon and Legendary decor drop, then lingers ~7.5 seconds on the animated loot-reveal ceremony.
+   - Both write `frames.bin` (13 bytes per cell, 100 × 21 cells, 25 fps) and `manifest.json` (frame count + named beat markers) into their output directory (`target/demo-frames` or `target/battle-frames`).
+2. **`build_gif.py` / `build_battle_gif.py`** rasterize each cell grid at 10 × 20 px per cell:
    - half-block scene cells (`▀`) become exact 10 × 10 color rectangles, so pixel art is lossless
    - text uses JetBrains Mono with Noto symbol fallbacks; HUD pips, hearts, and sparkles are drawn directly for crispness
    - chapter pills and the outro card use Pixelify Sans + JetBrains Mono and are composed at 2× before downsampling

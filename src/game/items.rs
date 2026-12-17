@@ -344,7 +344,7 @@ fn generate_name(rng: &mut Rng, kind: ItemKind, rarity: Rarity) -> String {
         ["Cozy", "Tiny", "Rosy", "Patchwork"],
         ["Starry", "Quiet", "Mossy", "Pocket"],
         ["Enchanted", "Velvet", "Sunlit", "Gilded"],
-        ["Dreaming", "Ancient", "Radiant", "Legendary"],
+        ["Mythic", "Ancient", "Radiant", "Eternal"],
     ];
     let noun_list = match kind {
         ItemKind::Weapon => &WEAPON_NOUNS,

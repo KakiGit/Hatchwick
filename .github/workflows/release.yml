@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -11,18 +16,45 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: tag
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          if [ -n "$TAG_INPUT" ]; then
+            tag="$TAG_INPUT"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag '$tag'; expected format vX.Y.Z"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
+          git fetch --force origin "+refs/tags/$tag:refs/tags/$tag"
+          git checkout --detach "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Verify tag matches Cargo.toml version
-        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          test "${GITHUB_REF_NAME}" = "v${version}"
+          test "${RELEASE_TAG}" = "v${version}"
 
       - name: Test
         run: cargo test --locked
@@ -46,6 +78,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -61,8 +95,10 @@ jobs:
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          name="hatchwick-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="hatchwick-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
           cp "target/${{ matrix.target }}/release/hatchwick" README.md LICENSE "dist/${name}/"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
@@ -70,8 +106,10 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          name="hatchwick-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="hatchwick-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
           cp "target/${{ matrix.target }}/release/hatchwick.exe" README.md LICENSE "dist/${name}/"
           (cd dist && 7z a "${name}.zip" "${name}")
@@ -83,8 +121,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -98,5 +135,6 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.verify.outputs.tag }}
           files: dist/*
           generate_release_notes: true

@@ -1,6 +1,6 @@
 //! Interactive 3D companion studio rendered through the shell game engine.
 
-use crate::engine::{Mesh, PixelMode, Rgb as EngineRgb, Vec3, Viewport};
+use crate::engine::{EngineGraphics, Mesh, Rgb as EngineRgb, Vec3};
 use crate::game::{Game, Species, Stage};
 
 use super::pixel::Rgb as PixelRgb;
@@ -13,7 +13,12 @@ const PEDESTAL_LOW: EngineRgb = EngineRgb::hex(0x2A2148);
 const PEDESTAL_TOP: EngineRgb = EngineRgb::hex(0x4A3A78);
 const PEDESTAL_RIM: EngineRgb = EngineRgb::hex(0xFFD86B);
 
-pub(crate) fn draw_studio(canvas: &mut Canvas, app: &crate::app::App, _color: bool) {
+pub(crate) fn draw_studio(
+    canvas: &mut Canvas,
+    app: &crate::app::App,
+    _color: bool,
+    graphics: &mut EngineGraphics,
+) {
     let width = canvas.width();
     let height = canvas.height();
     canvas.fill_rect(0, 0, width, height, ' ', BAR_INK, DARK_BG);
@@ -21,16 +26,9 @@ pub(crate) fn draw_studio(canvas: &mut Canvas, app: &crate::app::App, _color: bo
     let background = STUDIO_DAY_BG.lerp(STUDIO_NIGHT_BG, app.night as f32);
     let mesh = companion_mesh(app.game(), app.anim_time);
 
-    let backend_label = {
-        let mut guard = app.studio.viewport.borrow_mut();
-        let viewport =
-            guard.get_or_insert_with(|| Viewport::new(width, view_height, PixelMode::Quadrant));
-        viewport.resize(width, view_height, PixelMode::Quadrant);
-        viewport.render(&mesh, &app.studio.camera, background);
-        let label = viewport.backend().short_label();
-        viewport.blit(canvas, 0, 1);
-        label
-    };
+    graphics.render_3d(width, view_height, &mesh, &app.studio.camera, background);
+    let backend_label = graphics.backend().short_label();
+    graphics.blit(canvas, 0, 1);
 
     draw_header(canvas, app, width, &backend_label);
     draw_hint(canvas, width, height);

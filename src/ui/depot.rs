@@ -7,6 +7,8 @@ use crate::game::items::{
 
 use super::item_art;
 use super::pixel::{PixelCanvas, Rgb};
+use crate::engine::PixelMode;
+
 use super::{
     BAR_BG, BAR_GOLD, BAR_INK, BAR_MUTED, Canvas, EDGE, INK, PAPER, colors_enabled, draw_panel,
 };
@@ -17,7 +19,7 @@ const SLOT_CURSOR: Rgb = Rgb::hex(0x7055A0);
 const SLOT_HELD: Rgb = Rgb::hex(0x8F6A3F);
 const SLOT_EMPTY: Rgb = Rgb::hex(0x33264E);
 
-pub(crate) fn draw_depot(canvas: &mut Canvas, app: &App) {
+pub(crate) fn draw_depot(canvas: &mut Canvas, app: &App, mode: PixelMode) {
     let w = canvas.width();
     let h = canvas.height();
     let color = colors_enabled();
@@ -42,8 +44,10 @@ pub(crate) fn draw_depot(canvas: &mut Canvas, app: &App) {
     let detail_x = grid_x + grid_w + 1;
     let detail_w = (w - detail_x - 1).max(8);
 
-    draw_grid(canvas, app, grid_x, grid_y, slot_w, slot_h, gap, color);
-    draw_details(canvas, app, detail_x, 1, detail_w, main_rows, compact);
+    draw_grid(
+        canvas, app, grid_x, grid_y, slot_w, slot_h, gap, color, mode,
+    );
+    draw_details(canvas, app, detail_x, 1, detail_w, main_rows, compact, mode);
 
     // A small tip below the grid when there is spare vertical room.
     let tip_y = grid_y + grid_h;
@@ -111,6 +115,7 @@ fn draw_grid(
     slot_h: i32,
     gap: i32,
     color: bool,
+    mode: PixelMode,
 ) {
     let depot = app.game().depot();
     let cursor = app.depot_cursor;
@@ -135,7 +140,7 @@ fn draw_grid(
             let bg = to_color(bg_rgb);
             canvas.fill_rect(x, y, slot_w, slot_h, ' ', INK, bg);
             if let Some(item) = depot.get(slot) {
-                draw_slot_item(canvas, x, y, slot_w, slot_h, item, bg_rgb, color);
+                draw_slot_item(canvas, x, y, slot_w, slot_h, item, bg_rgb, color, mode);
                 let (glyph, ink) = rarity_badge(item.rarity);
                 if !glyph.is_empty() {
                     canvas.text_on(x + slot_w - 1, y, glyph, ink, bg, true);
@@ -164,6 +169,7 @@ fn draw_slot_item(
     item: &Item,
     bg_rgb: Rgb,
     color: bool,
+    mode: PixelMode,
 ) {
     if !color {
         let glyph = match item.kind {
@@ -178,11 +184,12 @@ fn draw_slot_item(
     let target = if slot_w >= 9 && slot_h * 2 >= 9 { 9 } else { 5 };
     let left = (slot_w - target) / 2;
     let top = ((slot_h * 2) - target) / 2;
-    let mut pixels = PixelCanvas::new(slot_w, slot_h * 2, bg_rgb);
+    let mut pixels = PixelCanvas::for_cells(mode, slot_w, slot_h, bg_rgb);
     item_art::draw_icon_at(&mut pixels, &item.appearance, item.kind, left, top, target);
-    pixels.blit(canvas, x, y);
+    pixels.blit_mode(canvas, x, y, mode);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_details(
     canvas: &mut Canvas,
     app: &App,
@@ -191,6 +198,7 @@ fn draw_details(
     width: i32,
     height: i32,
     compact: bool,
+    mode: PixelMode,
 ) {
     if width < 6 || height < 3 {
         return;
@@ -223,6 +231,7 @@ fn draw_details(
             inner_w,
             preview_rows,
             preview_size,
+            mode,
         );
     }
     let mut row = y + 1 + if preview_ready { preview_rows } else { 0 };
@@ -341,6 +350,7 @@ fn draw_details(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_preview(
     canvas: &mut Canvas,
     app: &App,
@@ -349,6 +359,7 @@ fn draw_preview(
     inner_w: usize,
     rows: i32,
     icon_size: i32,
+    mode: PixelMode,
 ) {
     let box_w = (inner_w as i32).max(icon_size + 2).min(15);
     let bx = x + (inner_w as i32 - box_w).max(0) / 2;
@@ -367,7 +378,7 @@ fn draw_preview(
         canvas.text_on(bx + box_w / 2, y + rows / 2, glyph, INK, bg, true);
         return;
     }
-    let mut pixels = PixelCanvas::new(box_w, rows * 2, bg_rgb);
+    let mut pixels = PixelCanvas::for_cells(mode, box_w, rows, bg_rgb);
     let left = (box_w - icon_size) / 2;
     let top = (rows * 2 - icon_size) / 2;
     item_art::draw_icon_at(
@@ -378,7 +389,7 @@ fn draw_preview(
         top,
         icon_size,
     );
-    pixels.blit(canvas, bx, y);
+    pixels.blit_mode(canvas, bx, y, mode);
     let (glyph, ink) = rarity_badge(item.rarity);
     if !glyph.is_empty() {
         canvas.text_on(bx + box_w - 1, y, glyph, ink, bg, true);

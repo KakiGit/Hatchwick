@@ -1,9 +1,11 @@
 use crossterm::style::Color;
 
+use crate::engine::PixelMode;
+
 use super::Canvas;
 
 /// A 24-bit color used only while composing pixel-art scenes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -75,16 +77,33 @@ pub(crate) fn hash2(x: i32, y: i32) -> u32 {
 pub(crate) struct PixelCanvas {
     width: i32,
     height: i32,
+    horizontal_scale: i32,
     pixels: Vec<Rgb>,
 }
 
 impl PixelCanvas {
+    #[allow(dead_code)]
     pub fn new(width: i32, height: i32, fill: Rgb) -> Self {
         let width = width.max(0);
         let height = height.max(0);
         Self {
             width,
             height,
+            horizontal_scale: 1,
+            pixels: vec![fill; (width as usize) * (height as usize)],
+        }
+    }
+
+    /// Create a pixel surface for a rectangle measured in terminal cells using
+    /// the engine's active resolution mode.
+    pub fn for_cells(mode: PixelMode, cells_width: i32, cells_height: i32, fill: Rgb) -> Self {
+        let horizontal_scale = mode.horizontal_scale();
+        let width = cells_width.max(0) * horizontal_scale;
+        let height = cells_height.max(0) * 2;
+        Self {
+            width,
+            height,
+            horizontal_scale,
             pixels: vec![fill; (width as usize) * (height as usize)],
         }
     }
@@ -95,6 +114,18 @@ impl PixelCanvas {
 
     pub fn height(&self) -> i32 {
         self.height
+    }
+
+    pub fn horizontal_scale(&self) -> i32 {
+        self.horizontal_scale
+    }
+
+    pub fn to_rgba(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pixels.len() * 4);
+        for pixel in &self.pixels {
+            out.extend_from_slice(&[pixel.r, pixel.g, pixel.b, 255]);
+        }
+        out
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<Rgb> {
@@ -132,9 +163,11 @@ impl PixelCanvas {
 
     pub fn circle_blend(&mut self, cx: i32, cy: i32, radius: i32, color: Rgb, amount: f64) {
         let radius_sq = radius * radius;
+        let rx = radius * self.horizontal_scale;
         for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                if dx * dx + dy * dy <= radius_sq {
+            for dx in -rx..=rx {
+                let nx = f64::from(dx) / f64::from(self.horizontal_scale);
+                if nx * nx + f64::from(dy * dy) <= f64::from(radius_sq) {
                     self.blend(cx + dx, cy + dy, color, amount);
                 }
             }
@@ -158,9 +191,13 @@ impl PixelCanvas {
 
     /// A four-point twinkle. `size` is the arm length in pixels.
     pub fn sparkle(&mut self, cx: i32, cy: i32, color: Rgb, size: i32, amount: f64) {
+        let hsize = size * self.horizontal_scale;
+        for offset in -hsize..=hsize {
+            let falloff = 1.0 - f64::from(offset.abs()) / f64::from(hsize + 1);
+            self.blend(cx + offset, cy, color, amount * falloff);
+        }
         for offset in -size..=size {
             let falloff = 1.0 - f64::from(offset.abs()) / f64::from(size + 1);
-            self.blend(cx + offset, cy, color, amount * falloff);
             self.blend(cx, cy + offset, color, amount * falloff);
         }
     }
@@ -178,16 +215,64 @@ impl PixelCanvas {
         }
     }
 
+    /// Convert to HD 2x2 quadrant characters using the best two-color
+    /// partition of each 2x2 square.
+    pub fn blit_quadrant(&self, canvas: &mut Canvas, ox: i32, oy: i32) {
+        const GLYPHS: [char; 16] = [
+            ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+        ];
+        let cols = self.width / 2;
+        let rows = self.height / 2;
+        for cy in 0..rows {
+            for cx in 0..cols {
+                let x = cx * 2;
+                let y = cy * 2;
+                let pixels = [
+                    self.get(x, y).unwrap_or_default(),
+                    self.get(x + 1, y).unwrap_or_default(),
+                    self.get(x, y + 1).unwrap_or_default(),
+                    self.get(x + 1, y + 1).unwrap_or_default(),
+                ];
+                let (mask, fg, bg) = Self::best_partition(pixels);
+                canvas.paint(
+                    ox + cx,
+                    oy + cy,
+                    GLYPHS[mask as usize],
+                    fg.color(),
+                    bg.color(),
+                    false,
+                );
+            }
+        }
+    }
+
+    /// Blit using the active engine resolution mode.
+    pub fn blit_mode(&self, canvas: &mut Canvas, ox: i32, oy: i32, mode: PixelMode) {
+        match mode {
+            PixelMode::HalfBlock => self.blit(canvas, ox, oy),
+            PixelMode::Quadrant => self.blit_quadrant(canvas, ox, oy),
+        }
+    }
+
     /// Monochrome fallback for `NO_COLOR`: quantize each cell's brightness to a
     /// small ASCII ramp so shapes, writing, and motion remain readable.
     pub fn blit_mono(&self, canvas: &mut Canvas, ox: i32, oy: i32) {
         const RAMP: [char; 8] = [' ', ' ', '.', ':', '+', '*', '#', '@'];
+        let scale = self.horizontal_scale;
+        let cols = self.width / scale;
         let rows = (self.height + 1) / 2;
         for cell_y in 0..rows {
-            for x in 0..self.width {
-                let top = self.get(x, cell_y * 2).unwrap_or(Rgb::new(0, 0, 0));
-                let bottom = self.get(x, cell_y * 2 + 1).unwrap_or(top);
-                let brightness = (top.luminance() + bottom.luminance()) * 0.5;
+            for x in 0..cols {
+                let mut total = 0.0;
+                for sy in 0..2 {
+                    for sx in 0..scale {
+                        let pixel = self
+                            .get(x * scale + sx, cell_y * 2 + sy)
+                            .unwrap_or(Rgb::new(0, 0, 0));
+                        total += pixel.luminance();
+                    }
+                }
+                let brightness = total / (2.0 * f64::from(scale));
                 let index = ((brightness - 0.2).max(0.0) / 0.8 * 7.0).round() as usize;
                 canvas.put(
                     ox + x,
@@ -197,6 +282,55 @@ impl PixelCanvas {
                 );
             }
         }
+    }
+
+    fn best_partition(pixels: [Rgb; 4]) -> (u8, Rgb, Rgb) {
+        if pixels.windows(2).all(|pair| pair[0] == pair[1]) {
+            return (15, pixels[0], pixels[0]);
+        }
+        let mut best = (15, pixels[0], pixels[0]);
+        let mut best_error = f64::INFINITY;
+        for mask in 1u8..15 {
+            let mut fg_sum = (0i32, 0i32, 0i32);
+            let mut bg_sum = (0i32, 0i32, 0i32);
+            let mut fg_count = 0i32;
+            let mut bg_count = 0i32;
+            for (index, pixel) in pixels.iter().enumerate() {
+                let target = if mask & (1 << index) != 0 {
+                    fg_count += 1;
+                    &mut fg_sum
+                } else {
+                    bg_count += 1;
+                    &mut bg_sum
+                };
+                target.0 += i32::from(pixel.r);
+                target.1 += i32::from(pixel.g);
+                target.2 += i32::from(pixel.b);
+            }
+            let fg = Rgb::new(
+                (fg_sum.0 / fg_count) as u8,
+                (fg_sum.1 / fg_count) as u8,
+                (fg_sum.2 / fg_count) as u8,
+            );
+            let bg = Rgb::new(
+                (bg_sum.0 / bg_count) as u8,
+                (bg_sum.1 / bg_count) as u8,
+                (bg_sum.2 / bg_count) as u8,
+            );
+            let mut error = 0i32;
+            for (index, pixel) in pixels.iter().enumerate() {
+                let target = if mask & (1 << index) != 0 { fg } else { bg };
+                let dr = i32::from(pixel.r) - i32::from(target.r);
+                let dg = i32::from(pixel.g) - i32::from(target.g);
+                let db = i32::from(pixel.b) - i32::from(target.b);
+                error += dr * dr + dg * dg + db * db;
+            }
+            if f64::from(error) < best_error {
+                best_error = f64::from(error);
+                best = (mask, fg, bg);
+            }
+        }
+        best
     }
 
     fn index(&self, x: i32, y: i32) -> Option<usize> {

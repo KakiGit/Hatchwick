@@ -58,6 +58,14 @@ mod sys {
     pub const GL_RGBA: u32 = 0x1908;
     pub const GL_RENDERER: u32 = 0x1F01;
     pub const GL_VERSION: u32 = 0x1F02;
+    pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+    pub const GL_TEXTURE0: u32 = 0x84C0;
+    pub const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+    pub const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+    pub const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+    pub const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+    pub const GL_NEAREST: i32 = 0x2600;
+    pub const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 
     pub type EglDisplay = *mut c_void;
     pub type EglContext = *mut c_void;
@@ -107,6 +115,7 @@ mod sys {
         pub enable_vertex_attrib_array: unsafe extern "C" fn(u32),
         pub disable_vertex_attrib_array: unsafe extern "C" fn(u32),
         pub draw_elements: unsafe extern "C" fn(u32, i32, u32, *const c_void),
+        pub draw_arrays: unsafe extern "C" fn(u32, i32, i32),
         pub read_pixels: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void),
         pub uniform_matrix4fv: unsafe extern "C" fn(i32, i32, u8, *const f32),
         pub finish: unsafe extern "C" fn(),
@@ -114,6 +123,17 @@ mod sys {
         pub clear_color: unsafe extern "C" fn(f32, f32, f32, f32),
         pub clear: unsafe extern "C" fn(u32),
         pub enable: unsafe extern "C" fn(u32),
+        pub disable: unsafe extern "C" fn(u32),
+        pub active_texture: unsafe extern "C" fn(u32),
+        pub gen_textures: unsafe extern "C" fn(i32, *mut u32),
+        pub delete_textures: unsafe extern "C" fn(i32, *const u32),
+        pub bind_texture: unsafe extern "C" fn(u32, u32),
+        pub tex_image_2d:
+            unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
+        pub tex_sub_image_2d:
+            unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
+        pub tex_parameteri: unsafe extern "C" fn(u32, u32, i32),
+        pub uniform1i: unsafe extern "C" fn(i32, i32),
         pub depth_func: unsafe extern "C" fn(u32),
         pub gen_framebuffers: unsafe extern "C" fn(i32, *mut u32),
         pub bind_framebuffer: unsafe extern "C" fn(u32, u32),
@@ -157,6 +177,7 @@ mod sys {
                 enable_vertex_attrib_array: loader.gl("glEnableVertexAttribArray")?,
                 disable_vertex_attrib_array: loader.gl("glDisableVertexAttribArray")?,
                 draw_elements: loader.gl("glDrawElements")?,
+                draw_arrays: loader.gl("glDrawArrays")?,
                 read_pixels: loader.gl("glReadPixels")?,
                 uniform_matrix4fv: loader.gl("glUniformMatrix4fv")?,
                 finish: loader.gl("glFinish")?,
@@ -164,6 +185,15 @@ mod sys {
                 clear_color: loader.gl("glClearColor")?,
                 clear: loader.gl("glClear")?,
                 enable: loader.gl("glEnable")?,
+                disable: loader.gl("glDisable")?,
+                active_texture: loader.gl("glActiveTexture")?,
+                gen_textures: loader.gl("glGenTextures")?,
+                delete_textures: loader.gl("glDeleteTextures")?,
+                bind_texture: loader.gl("glBindTexture")?,
+                tex_image_2d: loader.gl("glTexImage2D")?,
+                tex_sub_image_2d: loader.gl("glTexSubImage2D")?,
+                tex_parameteri: loader.gl("glTexParameteri")?,
+                uniform1i: loader.gl("glUniform1i")?,
                 depth_func: loader.gl("glDepthFunc")?,
                 gen_framebuffers: loader.gl("glGenFramebuffers")?,
                 bind_framebuffer: loader.gl("glBindFramebuffer")?,
@@ -416,6 +446,25 @@ void main() {
 }
 "#;
 
+const TEXTURE_VERTEX_SHADER: &str = r#"
+attribute vec2 a_pos;
+attribute vec2 a_uv;
+varying vec2 v_uv;
+void main() {
+    v_uv = a_uv;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+"#;
+
+const TEXTURE_FRAGMENT_SHADER: &str = r#"
+precision mediump float;
+varying vec2 v_uv;
+uniform sampler2D u_tex;
+void main() {
+    gl_FragColor = texture2D(u_tex, v_uv);
+}
+"#;
+
 const VERTEX_STRIDE_BYTES: i32 = 10 * 4;
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -435,6 +484,15 @@ pub struct GpuRenderer {
     normal_loc: i32,
     color_loc: i32,
     mvp_loc: i32,
+    texture_program: u32,
+    texture_vbo: u32,
+    texture_vao: Option<u32>,
+    texture: u32,
+    texture_width: i32,
+    texture_height: i32,
+    tex_pos_loc: i32,
+    tex_uv_loc: i32,
+    tex_sampler_loc: i32,
     #[cfg(unix)]
     backend: Option<sys::Backend>,
 }
@@ -502,6 +560,26 @@ impl GpuRenderer {
         }
     }
 
+    /// Render an RGBA8 pixel buffer through the GPU into `out` and read it back.
+    /// Row 0 of `rgba` is the top row of the image.
+    pub fn render_texture(
+        &mut self,
+        width: i32,
+        height: i32,
+        rgba: &[u8],
+        out: &mut Framebuffer,
+    ) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            self.render_texture_unix(width, height, rgba, out)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (width, height, rgba, out);
+            Err("GPU backend unavailable".to_string())
+        }
+    }
+
     #[cfg(unix)]
     fn new_unix(width: i32, height: i32) -> Result<Self, String> {
         use sys::*;
@@ -510,11 +588,47 @@ impl GpuRenderer {
         let renderer_name = backend.renderer.clone();
         let gl_version = backend.version.clone();
         let program = compile_program(api)?;
+        let texture_program = compile_texture_program(api)?;
         let mut vbo = 0u32;
         let mut ebo = 0u32;
+        let mut texture_vbo = 0u32;
         unsafe {
             (api.gen_buffers)(1, &mut vbo);
             (api.gen_buffers)(1, &mut ebo);
+            (api.gen_buffers)(1, &mut texture_vbo);
+        }
+        let quad: [f32; 24] = [
+            -1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, -1.0, -1.0, 0.0, 1.0,
+            1.0, 1.0, 1.0, 0.0, 1.0, -1.0, 1.0, 1.0,
+        ];
+        unsafe {
+            (api.bind_buffer)(GL_ARRAY_BUFFER, texture_vbo);
+            (api.buffer_data)(
+                GL_ARRAY_BUFFER,
+                std::mem::size_of_val(&quad) as isize,
+                quad.as_ptr().cast(),
+                GL_STATIC_DRAW,
+            );
+            (api.bind_buffer)(GL_ARRAY_BUFFER, 0);
+        }
+        let mut texture = 0u32;
+        unsafe {
+            (api.gen_textures)(1, &mut texture);
+            (api.bind_texture)(GL_TEXTURE_2D, texture);
+            (api.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            (api.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            (api.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            (api.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            (api.bind_texture)(GL_TEXTURE_2D, 0);
+        }
+        let mut texture_vao = None;
+        if let (Some(generate), Some(bind)) = (api.gen_vertex_arrays, api.bind_vertex_array) {
+            let mut id = 0u32;
+            unsafe {
+                generate(1, &mut id);
+                bind(id);
+            }
+            texture_vao = Some(id);
         }
         let mut vao = None;
         if let (Some(generate), Some(bind)) = (api.gen_vertex_arrays, api.bind_vertex_array) {
@@ -533,6 +647,13 @@ impl GpuRenderer {
                 (api.get_uniform_location)(program, c_name("u_mvp").as_ptr()),
             )
         };
+        let (tex_pos_loc, tex_uv_loc, tex_sampler_loc) = unsafe {
+            (
+                (api.get_attrib_location)(texture_program, c_name("a_pos").as_ptr()),
+                (api.get_attrib_location)(texture_program, c_name("a_uv").as_ptr()),
+                (api.get_uniform_location)(texture_program, c_name("u_tex").as_ptr()),
+            )
+        };
         let mut renderer = Self {
             width,
             height,
@@ -549,6 +670,15 @@ impl GpuRenderer {
             normal_loc,
             color_loc,
             mvp_loc,
+            texture_program,
+            texture_vbo,
+            texture_vao,
+            texture,
+            texture_width: 0,
+            texture_height: 0,
+            tex_pos_loc,
+            tex_uv_loc,
+            tex_sampler_loc,
             backend: Some(backend),
         };
         renderer.create_target()?;
@@ -637,6 +767,112 @@ impl GpuRenderer {
         self.fbo = 0;
         self.color_rb = 0;
         self.depth_rb = 0;
+    }
+
+    #[cfg(unix)]
+    fn render_texture_unix(
+        &mut self,
+        width: i32,
+        height: i32,
+        rgba: &[u8],
+        out: &mut Framebuffer,
+    ) -> Result<(), String> {
+        use sys::*;
+        if width <= 0 || height <= 0 {
+            return Err("texture surface has no pixels".to_string());
+        }
+        if rgba.len() != (width * height * 4) as usize {
+            return Err("texture surface byte length mismatch".to_string());
+        }
+        if (width, height) != (self.width, self.height) {
+            self.resize(width, height)?;
+        }
+        if (out.width(), out.height()) != (width, height) {
+            out.resize(width, height, Rgb::default());
+        }
+        let reallocate = self.texture_width != width || self.texture_height != height;
+        self.texture_width = width;
+        self.texture_height = height;
+        let api = self.api();
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let error;
+        unsafe {
+            (api.bind_texture)(GL_TEXTURE_2D, self.texture);
+            if reallocate {
+                (api.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA as i32,
+                    width,
+                    height,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr().cast(),
+                );
+            } else {
+                (api.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    width,
+                    height,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr().cast(),
+                );
+            }
+            (api.bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
+            (api.viewport)(0, 0, self.width, self.height);
+            (api.disable)(GL_DEPTH_TEST);
+            (api.use_program)(self.texture_program);
+            (api.uniform1i)(self.tex_sampler_loc, 0);
+            (api.active_texture)(GL_TEXTURE0);
+            (api.bind_texture)(GL_TEXTURE_2D, self.texture);
+            if let Some(bind) = api.bind_vertex_array
+                && let Some(vao) = self.texture_vao.or(self.vao)
+            {
+                bind(vao);
+            }
+            (api.bind_buffer)(GL_ARRAY_BUFFER, self.texture_vbo);
+            for (location, offset) in [(self.tex_pos_loc, 0usize), (self.tex_uv_loc, 8usize)] {
+                if location < 0 {
+                    continue;
+                }
+                let location = location as u32;
+                (api.enable_vertex_attrib_array)(location);
+                (api.vertex_attrib_pointer)(location, 2, GL_FLOAT, 0, 16, offset as *const c_void);
+            }
+            (api.draw_arrays)(GL_TRIANGLES, 0, 6);
+            (api.finish)();
+            (api.read_pixels)(
+                0,
+                0,
+                width,
+                height,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                pixels.as_mut_ptr().cast(),
+            );
+            for location in [self.tex_pos_loc, self.tex_uv_loc] {
+                if location >= 0 {
+                    (api.disable_vertex_attrib_array)(location as u32);
+                }
+            }
+            (api.bind_buffer)(GL_ARRAY_BUFFER, 0);
+            (api.bind_texture)(GL_TEXTURE_2D, 0);
+            if let Some(bind) = api.bind_vertex_array {
+                bind(0);
+            }
+            (api.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+            error = (api.get_error)();
+        }
+        if error != 0 {
+            return Err(format!("GPU 2D render failed (GL error 0x{error:x})"));
+        }
+        copy_flipped_rgba(&pixels, width, height, out);
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -797,6 +1033,20 @@ impl Drop for GpuRenderer {
                 if self.program != 0 {
                     (api.delete_program)(self.program);
                 }
+                if self.texture_program != 0 {
+                    (api.delete_program)(self.texture_program);
+                }
+                if self.texture_vbo != 0 {
+                    (api.delete_buffers)(1, &self.texture_vbo);
+                }
+                if let Some(vao) = self.texture_vao
+                    && let Some(delete) = api.delete_vertex_arrays
+                {
+                    delete(1, &vao);
+                }
+                if self.texture != 0 {
+                    (api.delete_textures)(1, &self.texture);
+                }
             }
         }
     }
@@ -841,6 +1091,44 @@ fn compile_program(api: &sys::GlApi) -> Result<u32, String> {
         unsafe { (api.delete_program)(program) };
         let text = c_log(&log, written);
         return Err(format!("GPU shader link failed: {text}"));
+    }
+    Ok(program)
+}
+
+#[cfg(unix)]
+fn compile_texture_program(api: &sys::GlApi) -> Result<u32, String> {
+    let vertex = compile_shader(api, sys::GL_VERTEX_SHADER, TEXTURE_VERTEX_SHADER)?;
+    let fragment = match compile_shader(api, sys::GL_FRAGMENT_SHADER, TEXTURE_FRAGMENT_SHADER) {
+        Ok(shader) => shader,
+        Err(error) => {
+            unsafe { (api.delete_shader)(vertex) };
+            return Err(error);
+        }
+    };
+    let program = unsafe { (api.create_program)() };
+    unsafe {
+        (api.attach_shader)(program, vertex);
+        (api.attach_shader)(program, fragment);
+        (api.link_program)(program);
+    }
+    let mut linked = 0i32;
+    unsafe { (api.get_programiv)(program, sys::GL_LINK_STATUS, &mut linked) };
+    let mut log = [0u8; 1024];
+    let mut written = 0i32;
+    unsafe {
+        (api.get_program_info_log)(
+            program,
+            log.len() as i32,
+            &mut written,
+            log.as_mut_ptr().cast(),
+        );
+        (api.delete_shader)(vertex);
+        (api.delete_shader)(fragment);
+    }
+    if linked == 0 {
+        unsafe { (api.delete_program)(program) };
+        let text = c_log(&log, written);
+        return Err(format!("GPU texture shader link failed: {text}"));
     }
     Ok(program)
 }

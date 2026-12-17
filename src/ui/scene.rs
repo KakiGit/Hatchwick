@@ -1,6 +1,7 @@
 use std::f64::consts::{PI, TAU};
 
 use crate::app::{Effect, EffectKind};
+use crate::engine::EngineGraphics;
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, Stage};
 
 use super::Canvas;
@@ -141,6 +142,7 @@ struct Metrics {
     width: i32,
     height: i32,
     scale: i32,
+    hscale: i32,
 }
 
 /// Compose the full pixel-art scene, blit it to the canvas, then overlay the
@@ -148,6 +150,7 @@ struct Metrics {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_scene(
     canvas: &mut Canvas,
+    graphics: &mut EngineGraphics,
     scene_top: i32,
     scene_rows: i32,
     game: &Game,
@@ -158,10 +161,12 @@ pub(crate) fn draw_scene(
     color: bool,
     reduce_motion: bool,
 ) {
-    let w = canvas.width();
-    let pixel_h = scene_rows.max(1) * 2;
+    let cell_w = canvas.width();
+    let mode = graphics.mode();
     let colors = Colors::mix(night);
-    let mut pixels = PixelCanvas::new(w, pixel_h, colors.sky_top);
+    let mut pixels = PixelCanvas::for_cells(mode, cell_w, scene_rows.max(1), colors.sky_top);
+    let w = pixels.width();
+    let pixel_h = pixels.height();
     let motion = if reduce_motion { 0.2 } else { 1.0 };
     let ambient_t = anim * motion;
     let pet_t = anim * if reduce_motion { 0.45 } else { 1.0 };
@@ -173,9 +178,9 @@ pub(crate) fn draw_scene(
         pixel_h - (pixel_h / 7).max(5)
     };
 
-    let scale = if pixel_h >= 60 && w >= 100 { 2 } else { 1 };
+    let scale = if pixel_h >= 60 && cell_w >= 100 { 2 } else { 1 };
     let sprite = sprite_for(game);
-    let metrics = pet_metrics(w, ground_y, &sprite, scale);
+    let metrics = pet_metrics(w, ground_y, &sprite, scale, pixels.horizontal_scale());
 
     let sky = Sky {
         horizon,
@@ -232,7 +237,8 @@ pub(crate) fn draw_scene(
     }
 
     if color {
-        pixels.blit(canvas, 0, scene_top);
+        graphics.render_2d(cell_w, scene_rows.max(1), &pixels.to_rgba());
+        graphics.blit(canvas, 0, scene_top);
     } else {
         pixels.blit_mono(canvas, 0, scene_top);
     }
@@ -240,7 +246,7 @@ pub(crate) fn draw_scene(
     if let Some(text) = bubble {
         // Only float a bubble when there is clear sky above the pet.
         if pet.base_top.max(0) / 2 >= 5 {
-            draw_bubble(canvas, scene_top, w, pet, text);
+            draw_bubble(canvas, scene_top, cell_w, pet, text);
         }
     }
 }
@@ -251,8 +257,8 @@ struct Sky {
     scale: i32,
 }
 
-fn pet_metrics(width: i32, ground_y: i32, sprite: &PetSprite, scale: i32) -> Metrics {
-    let pet_w = sprite.width * scale;
+fn pet_metrics(width: i32, ground_y: i32, sprite: &PetSprite, scale: i32, hscale: i32) -> Metrics {
+    let pet_w = sprite.width * scale * hscale;
     let pet_h = sprite.height * scale;
     Metrics {
         center_x: width / 2,
@@ -260,6 +266,7 @@ fn pet_metrics(width: i32, ground_y: i32, sprite: &PetSprite, scale: i32) -> Met
         width: pet_w,
         height: pet_h,
         scale,
+        hscale,
     }
 }
 
@@ -312,15 +319,16 @@ fn draw_celestial(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, night: f
         pixels.circle_blend(cx, cy, radius + 2, colors.celestial, 0.18 * moon_alpha);
         pixels.circle_blend(cx, cy, radius, colors.celestial, moon_alpha);
         // A little crater/shadow makes the moon read as a moon, not a second sun.
+        let hx = pixels.horizontal_scale();
         pixels.circle_blend(
-            cx + radius / 2,
+            cx + (radius / 2) * hx,
             cy - radius / 3,
             radius / 2,
             Rgb::hex(0xE6D7B8),
             0.35 * moon_alpha,
         );
         pixels.circle_blend(
-            cx - radius / 2,
+            cx - (radius / 2) * hx,
             cy + radius / 3,
             radius / 3,
             Rgb::hex(0xE6D7B8),
@@ -338,15 +346,16 @@ fn draw_clouds(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, ambient_t: 
         "..sssssssss..",
     ];
     let width = pixels.width();
+    let hx = pixels.horizontal_scale();
     let s = sky.scale;
-    let cloud_w = 13 * s;
-    let span = width + cloud_w * 2;
+    let cell_w = 13 * s * hx;
+    let span = width + cell_w * 2;
     let alpha = 1.0 - 0.42 * night;
 
     for index in 0..3 {
         let base = width / 6 + index * width / 3;
-        let speed = (1.3 + index as f64 * 0.35) * s as f64;
-        let x = ((base + (ambient_t * speed) as i32).rem_euclid(span.max(1))) - cloud_w;
+        let speed = (1.3 + index as f64 * 0.35) * f64::from(s * hx);
+        let x = ((base + (ambient_t * speed) as i32).rem_euclid(span.max(1))) - cell_w;
         let y = ((sky.horizon as f64 * (0.18 + index as f64 * 0.11)) as i32).max(2);
         for (row, line) in CLOUD.iter().enumerate() {
             for (col, ch) in line.chars().enumerate() {
@@ -355,16 +364,14 @@ fn draw_clouds(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, ambient_t: 
                     's' => colors.cloud_shade,
                     _ => continue,
                 };
-                for sy in 0..s {
-                    for sx in 0..s {
-                        pixels.blend(
-                            x + col as i32 * s + sx,
-                            y + row as i32 * s + sy,
-                            color,
-                            alpha,
-                        );
-                    }
-                }
+                pixels.blend_rect(
+                    x + col as i32 * s * hx,
+                    y + row as i32 * s,
+                    s * hx,
+                    s,
+                    color,
+                    alpha,
+                );
             }
         }
     }
@@ -376,20 +383,22 @@ fn draw_birds(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, ambient_t: f
         return;
     }
     let width = pixels.width();
+    let hx = pixels.horizontal_scale();
+    let margin = 12 * hx;
     for index in 0..2 {
-        let speed = 5.0 + index as f64 * 1.4;
+        let speed = (5.0 + index as f64 * 1.4) * f64::from(hx);
         let x = ((ambient_t * speed + index as f64 * width as f64 * 0.5)
-            .rem_euclid(width as f64 + 24.0)
-            - 12.0) as i32;
+            .rem_euclid(width as f64 + f64::from(margin * 2))
+            - f64::from(margin)) as i32;
         let y = (sky.horizon as f64 * (0.34 + index as f64 * 0.09)
             + (ambient_t * 2.0 + index as f64).sin() * 2.0) as i32;
         let up = (ambient_t * 6.0 + index as f64).sin() > 0.0;
         let wing_y = if up { y - 1 } else { y + 1 };
-        pixels.blend(x - 2, wing_y, colors.bird, alpha);
-        pixels.blend(x - 1, y, colors.bird, alpha);
+        pixels.blend(x - 2 * hx, wing_y, colors.bird, alpha);
+        pixels.blend(x - hx, y, colors.bird, alpha);
         pixels.blend(x, y, colors.bird, alpha);
-        pixels.blend(x + 1, y, colors.bird, alpha);
-        pixels.blend(x + 2, wing_y, colors.bird, alpha);
+        pixels.blend(x + hx, y, colors.bird, alpha);
+        pixels.blend(x + 2 * hx, wing_y, colors.bird, alpha);
     }
 }
 
@@ -397,8 +406,9 @@ fn draw_hills(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky) {
     let width = pixels.width();
     let base = (f64::from(sky.horizon) * 0.10).max(2.0);
 
+    let hx = f64::from(pixels.horizontal_scale());
     for x in 0..width {
-        let f = f64::from(x);
+        let f = f64::from(x) / hx;
         let far_height =
             base * (1.05 + 0.85 * (f * 0.055 + 0.7).sin()) + base * 0.5 * (f * 0.14 + 2.1).sin();
         let far_top = (f64::from(sky.horizon) - far_height.max(0.0)).round() as i32;
@@ -409,7 +419,7 @@ fn draw_hills(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky) {
     }
 
     for x in 0..width {
-        let f = f64::from(x);
+        let f = f64::from(x) / hx;
         let near_height =
             base * (0.55 + 0.55 * (f * 0.085 + 2.6).sin()) + base * 0.32 * (f * 0.21 + 0.2).sin();
         let near_top = (f64::from(sky.horizon) - near_height.max(0.0)).round() as i32;
@@ -443,7 +453,8 @@ fn draw_ground(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky) {
     );
 
     // A few soft tufts so the field does not feel like a flat rectangle.
-    let tufts = (width / 8).max(4);
+    let hx = pixels.horizontal_scale();
+    let tufts = (width / (8 * hx)).max(4);
     for index in 0..tufts {
         let h1 = hash2(index, 61);
         let h2 = hash2(index, 67);
@@ -451,8 +462,8 @@ fn draw_ground(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky) {
         let y = sky.horizon + 2 + (h2 % (ground_rows - 4).max(1) as u32) as i32;
         let color = colors.ground_bottom.shade(0.9);
         pixels.blend(x, y, color, 0.7);
-        pixels.blend(x + 1, y - 1, color, 0.55);
-        pixels.blend(x + 2, y, color, 0.6);
+        pixels.blend(x + hx, y - 1, color, 0.55);
+        pixels.blend(x + 2 * hx, y, color, 0.6);
     }
 }
 
@@ -464,14 +475,17 @@ fn draw_flowers(
     width: i32,
     ambient_t: f64,
 ) {
-    let count = (width / 13).max(4);
+    let hx = pixels.horizontal_scale();
+    let count = (width / (13 * hx)).max(4);
     let band = (pixel_h - horizon - 5).max(2);
     for index in 0..count {
         let h1 = hash2(index, 71);
         let h2 = hash2(index, 73);
-        let fx = 4 + (h1 % (width - 8).max(1) as u32) as i32;
+        let margin = 4 * hx;
+        let fx = margin + (h1 % (width - margin * 2).max(1) as u32) as i32;
         let fy = horizon + 3 + (h2 % band as u32) as i32;
-        let sway = ((ambient_t * 1.3 + index as f64 * 0.8).sin() * 1.1).round() as i32;
+        let sway =
+            ((ambient_t * 1.3 + index as f64 * 0.8).sin() * 1.1 * f64::from(hx)).round() as i32;
         let x = fx + sway;
         let big = h2.is_multiple_of(3);
         let petal = if h2.is_multiple_of(2) {
@@ -479,16 +493,17 @@ fn draw_flowers(
         } else {
             colors.flower_alt
         };
-        pixels.blend(x, fy + 1, colors.ground_bottom.shade(0.8), 0.8);
-        pixels.blend(x, fy + 3, colors.ground_bottom.shade(0.8), 0.7);
+        let stem = colors.ground_bottom.shade(0.8);
+        pixels.blend_rect(x, fy + 1, hx, 1, stem, 0.8);
+        pixels.blend_rect(x, fy + 3, hx, 1, stem, 0.7);
 
-        pixels.set(x, fy, colors.flower_center);
-        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            pixels.set(x + dx, fy + dy, petal);
+        pixels.fill_rect(x, fy, hx, 1, colors.flower_center);
+        for (dx, dy) in [(-hx, 0), (hx, 0), (0, -1), (0, 1)] {
+            pixels.fill_rect(x + dx, fy + dy, hx, 1, petal);
         }
         if big {
-            for (dx, dy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
-                pixels.blend(x + dx, fy + dy, petal, 0.85);
+            for (dx, dy) in [(-hx, -1), (hx, -1), (-hx, 1), (hx, 1)] {
+                pixels.blend_rect(x + dx, fy + dy, hx, 1, petal, 0.85);
             }
         }
     }
@@ -506,21 +521,22 @@ fn draw_petals(
     if alpha < 0.05 {
         return;
     }
+    let hx = pixels.horizontal_scale();
     let count = 11;
     for index in 0..count {
         let h1 = hash2(index, 83);
         let h2 = hash2(index, 89);
         let x = ((fraction(h1) * f64::from(width)
-            + ambient_t * 4.0
-            + (ambient_t * 1.3 + index as f64).sin() * 11.0)
-            .rem_euclid(f64::from(width))) as i32;
+            + ambient_t * 4.0 * f64::from(hx)
+            + (ambient_t * 1.3 + index as f64).sin() * 11.0 * f64::from(hx))
+        .rem_euclid(f64::from(width))) as i32;
         let speed = 4.0 + fraction(h2) * 5.0;
         let y = ((fraction(h2) * f64::from(horizon) + ambient_t * speed)
             .rem_euclid(f64::from(horizon))) as i32;
-        pixels.blend(x, y, colors.petal, alpha);
-        pixels.blend(x + 1, y, colors.petal, alpha * 0.6);
+        pixels.blend_rect(x, y, hx, 1, colors.petal, alpha);
+        pixels.blend_rect(x + hx, y, hx, 1, colors.petal, alpha * 0.6);
         if index % 3 == 0 {
-            pixels.blend(x, y + 1, colors.petal, alpha * 0.5);
+            pixels.blend_rect(x, y + 1, hx, 1, colors.petal, alpha * 0.5);
         }
     }
 }
@@ -537,23 +553,25 @@ fn draw_fireflies(
     if night < 0.06 {
         return;
     }
+    let hx = pixels.horizontal_scale();
     let count = 12;
     let top = horizon + 2;
     let band = (pixel_h - top - 3).max(2);
     for index in 0..count {
         let h1 = hash2(index, 97);
         let h2 = hash2(index, 101);
-        let x = 4
-            + (h1 % (width - 8).max(1) as u32) as i32
-            + ((ambient_t * 1.1 + index as f64).sin() * 3.0).round() as i32;
+        let margin = 4 * hx;
+        let x = margin
+            + (h1 % (width - margin * 2).max(1) as u32) as i32
+            + ((ambient_t * 1.1 + index as f64).sin() * 3.0 * f64::from(hx)).round() as i32;
         let y = top
             + (h2 % band as u32) as i32
             + ((ambient_t * 1.7 + index as f64 * 0.7).cos() * 2.0).round() as i32;
         let pulse = 0.35 + 0.65 * (ambient_t * 2.1 + index as f64).sin().abs();
         let alpha = night * pulse;
-        pixels.blend(x, y, colors.firefly, alpha);
-        pixels.blend(x + 1, y, colors.firefly, alpha * 0.35);
-        pixels.blend(x, y - 1, colors.firefly, alpha * 0.3);
+        pixels.blend_rect(x, y, hx, 1, colors.firefly, alpha);
+        pixels.blend_rect(x + hx, y, hx, 1, colors.firefly, alpha * 0.35);
+        pixels.blend_rect(x, y - 1, hx, 1, colors.firefly, alpha * 0.3);
     }
 }
 
@@ -576,7 +594,7 @@ fn draw_shadow(
     pixels.ellipse_blend(
         metrics.center_x,
         ground_y,
-        rx.max(3),
+        rx.max(3 * metrics.hscale),
         ry,
         colors.shadow,
         0.34,
@@ -596,6 +614,8 @@ fn draw_pet(
 ) -> Metrics {
     let s = metrics.scale;
     let sf = f64::from(s);
+    let hx = metrics.hscale;
+    let sx = s * hx;
     let mut dx = 0.0_f64;
     let mut dy = 0.0_f64;
     let alive = game.alive;
@@ -658,7 +678,7 @@ fn draw_pet(
         }
     }
 
-    let ox = (pixels.width() - metrics.width) / 2 + dx.round() as i32;
+    let ox = (pixels.width() - metrics.width) / 2 + (dx * f64::from(hx)).round() as i32;
     let oy = metrics.base_top + dy.round() as i32;
     let egg_urgent = game.stage == Stage::Egg && game.age >= HATCH_CRACK_AGE;
     let egg_angle = if egg_urgent { 7.5 } else { 3.2 };
@@ -682,7 +702,7 @@ fn draw_pet(
             };
             paint_art_pixel(
                 pixels,
-                ox + row_shift + art_x as i32 * s,
+                ox + row_shift * hx + art_x as i32 * sx,
                 oy + art_y as i32 * s,
                 s,
                 color,
@@ -700,7 +720,7 @@ fn draw_pet(
                 };
                 paint_art_pixel(
                     pixels,
-                    ox + art_x as i32 * s,
+                    ox + art_x as i32 * sx,
                     oy + art_y as i32 * s,
                     s,
                     color,
@@ -712,7 +732,7 @@ fn draw_pet(
             for art_x in eye.min_x..=eye.max_x {
                 paint_art_pixel(
                     pixels,
-                    ox + art_x * s,
+                    ox + art_x * sx,
                     oy + eye.max_y * s,
                     s,
                     sprite.palette.eye,
@@ -726,7 +746,7 @@ fn draw_pet(
         for (art_x, art_y) in crack {
             paint_art_pixel(
                 pixels,
-                ox + art_x * s,
+                ox + art_x * sx,
                 oy + art_y * s,
                 s,
                 sprite.palette.outline,
@@ -737,12 +757,12 @@ fn draw_pet(
     if game.stage == Stage::Elder && alive {
         let cx = sprite.width / 2;
         for art_x in (cx - 3)..=(cx + 3) {
-            paint_art_pixel(pixels, ox + art_x * s, oy + 2 * s, s, sprite.palette.gold);
+            paint_art_pixel(pixels, ox + art_x * sx, oy + 2 * s, s, sprite.palette.gold);
         }
         for art_x in [cx - 3, cx, cx + 3] {
-            paint_art_pixel(pixels, ox + art_x * s, oy + s, s, sprite.palette.gold);
+            paint_art_pixel(pixels, ox + art_x * sx, oy + s, s, sprite.palette.gold);
         }
-        paint_art_pixel(pixels, ox + cx * s, oy + 2 * s, s, sprite.palette.gem);
+        paint_art_pixel(pixels, ox + cx * sx, oy + 2 * s, s, sprite.palette.gem);
     }
 
     Metrics {
@@ -751,6 +771,7 @@ fn draw_pet(
         width: metrics.width,
         height: metrics.height,
         scale: s,
+        hscale: hx,
     }
 }
 
@@ -775,7 +796,8 @@ fn map_pet_color(ch: char, palette: &super::sprites::Palette, sick: bool) -> Opt
 }
 
 fn paint_art_pixel(pixels: &mut PixelCanvas, x: i32, y: i32, scale: i32, color: Rgb) {
-    pixels.fill_rect(x, y, scale, scale, color);
+    let width = scale * pixels.horizontal_scale();
+    pixels.fill_rect(x, y, width, scale, color);
 }
 
 fn blinking(t: f64) -> bool {
@@ -792,6 +814,7 @@ fn draw_worn_gear(
 ) {
     let s = pet.scale;
     let sf = f64::from(s);
+    let hxf = f64::from(pet.hscale);
     let icon_size = if pet.base_top < 8 * s { 5 } else { 7 };
     let bob = if reduce_motion {
         0
@@ -804,9 +827,9 @@ fn draw_worn_gear(
         let sway = if reduce_motion {
             0
         } else {
-            (ambient_t * 0.8).cos().mul_add(1.5 * sf, 0.0).round() as i32
+            (ambient_t * 0.8).cos().mul_add(1.5 * sf * hxf, 0.0).round() as i32
         };
-        let cx = pet.center_x - half_w - (4.0 * sf).round() as i32 + sway;
+        let cx = pet.center_x - half_w - (4.0 * sf * hxf).round() as i32 + sway;
         let cy = pet.base_top + (f64::from(pet.height) * 0.50) as i32 + bob;
         item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
         worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 0.0);
@@ -823,9 +846,12 @@ fn draw_worn_gear(
         let sway = if reduce_motion {
             0
         } else {
-            (ambient_t * 0.8 + PI).cos().mul_add(1.5 * sf, 0.0).round() as i32
+            (ambient_t * 0.8 + PI)
+                .cos()
+                .mul_add(1.5 * sf * hxf, 0.0)
+                .round() as i32
         };
-        let cx = pet.center_x + half_w + (4.0 * sf).round() as i32 + sway;
+        let cx = pet.center_x + half_w + (4.0 * sf * hxf).round() as i32 + sway;
         let cy = pet.base_top + (f64::from(pet.height) * 0.42) as i32 - bob;
         item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
         worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 4.2);
@@ -854,7 +880,8 @@ fn worn_sparkles(
     for index in 0..count {
         let angle = ambient_t * 1.8 + phase + index as f64 * TAU / f64::from(count);
         let radius = f64::from(icon_px) * 0.62 + 1.5;
-        let x = cx + (angle.cos() * radius).round() as i32;
+        let hx = f64::from(pixels.horizontal_scale());
+        let x = cx + (angle.cos() * radius * hx).round() as i32;
         let y = cy + (angle.sin() * radius * 0.8).round() as i32;
         let twinkle = 0.5 + 0.5 * (ambient_t * 5.0 + index as f64 * 2.0 + phase).sin();
         pixels.sparkle(x, y, color, 1, 0.35 + 0.5 * twinkle);
@@ -876,11 +903,26 @@ fn draw_fairy(pixels: &mut PixelCanvas, pet: Metrics, ambient_t: f64) {
     };
     let wing = Rgb::hex(0xFFC4E0);
     let core = Rgb::hex(0xFFF6C8);
+    let hx = pixels.horizontal_scale();
 
-    pixels.blend(fx - 2 * pet.scale, fy + flap * pet.scale, wing, 0.85);
-    pixels.blend(fx + 2 * pet.scale, fy + flap * pet.scale, wing, 0.85);
+    pixels.blend_rect(
+        fx - 2 * pet.scale * hx,
+        fy + flap * pet.scale,
+        pet.scale * hx,
+        1,
+        wing,
+        0.85,
+    );
+    pixels.blend_rect(
+        fx + 2 * pet.scale * hx,
+        fy + flap * pet.scale,
+        pet.scale * hx,
+        1,
+        wing,
+        0.85,
+    );
     pixels.sparkle(fx, fy, GOLD, 2 * pet.scale, 0.65);
-    pixels.fill_rect(fx, fy, pet.scale, pet.scale, core);
+    pixels.fill_rect(fx, fy, pet.scale * hx, pet.scale, core);
 }
 
 fn draw_halo(pixels: &mut PixelCanvas, pet: Metrics, sprite: &PetSprite) {
@@ -888,7 +930,7 @@ fn draw_halo(pixels: &mut PixelCanvas, pet: Metrics, sprite: &PetSprite) {
         return;
     }
     let cy = pet.base_top - 3 * pet.scale;
-    let rx = 5 * pet.scale;
+    let rx = 5 * pet.scale * pet.hscale;
     let ry = (1.5 * f64::from(pet.scale)).round() as i32;
     for step in 0..20 {
         let angle = f64::from(step) / 20.0 * TAU;
@@ -908,6 +950,8 @@ fn draw_effect(
 ) {
     let s = pet.scale;
     let sf = f64::from(s);
+    let hxf = f64::from(pet.hscale);
+    let px_w = s * pet.hscale;
     let fade = (1.0 - progress).clamp(0.0, 1.0);
     let cx = pet.center_x;
 
@@ -918,8 +962,8 @@ fn draw_effect(
                 let h2 = hash2(index, 203);
                 let side = if index % 2 == 0 { -1.0 } else { 1.0 };
                 let x = cx
-                    + (side * (f64::from(pet.width) * 0.45 + progress * 16.0 * sf)
-                        + (fraction(h1) - 0.5) * 8.0 * sf) as i32;
+                    + (side * (f64::from(pet.width) * 0.45 + progress * 16.0 * sf * hxf)
+                        + (fraction(h1) - 0.5) * 8.0 * sf * hxf) as i32;
                 let y = pet.base_top + (f64::from(pet.height) * 0.55) as i32
                     - ((progress * 13.0 - progress * progress * 8.0) * sf) as i32
                     + (fraction(h2) * 8.0 * sf) as i32;
@@ -929,7 +973,7 @@ fn draw_effect(
                     _ => WHITE,
                 };
                 if fade > 0.08 {
-                    pixels.fill_rect(x, y, s, s, color);
+                    pixels.fill_rect(x, y, px_w, s, color);
                 }
             }
         }
@@ -943,7 +987,7 @@ fn draw_effect(
                 let local = ((progress - start) / (1.0 - start)).clamp(0.0, 1.0);
                 let x = cx
                     + ((index as f64 - (count as f64 - 1.0) * 0.5) * f64::from(pet.width) * 0.30
-                        + (ambient_t * 2.4 + index as f64).sin() * 4.0 * sf)
+                        + (ambient_t * 2.4 + index as f64).sin() * 4.0 * sf * hxf)
                         as i32;
                 let y = pet.base_top + (f64::from(pet.height) * 0.15) as i32
                     - (local * (18.0 + index as f64 * 3.0) * sf) as i32;
@@ -1016,14 +1060,14 @@ fn draw_effect(
                 let h2 = hash2(index, 503);
                 let x = cx
                     + ((fraction(h1) - 0.5) * f64::from(pet.width) * 2.1
-                        + (progress * 7.0 + index as f64).sin() * 3.0 * sf)
+                        + (progress * 7.0 + index as f64).sin() * 3.0 * sf * hxf)
                         as i32;
                 let y = pet.base_top - (10.0 * sf) as i32
                     + (progress * (f64::from(pet.height) + 28.0 * sf)) as i32
                     + (fraction(h2) * 10.0 * sf) as i32;
                 if progress < 0.97 {
                     let color = confetti[index as usize % confetti.len()];
-                    pixels.fill_rect(x, y, s, s.max(1), color);
+                    pixels.fill_rect(x, y, px_w, s.max(1), color);
                 }
             }
         }
@@ -1035,19 +1079,25 @@ fn draw_effect(
                 let angle = index as f64 / count as f64 * TAU + 0.35;
                 let speed = 12.0 + fraction(h1) * 22.0;
                 let distance = progress.sqrt() * speed * sf;
-                let x = cx + (angle.cos() * distance) as i32;
+                let x = cx + (angle.cos() * distance * hxf) as i32;
                 let y = pet.base_top
                     + (f64::from(pet.height) * 0.5) as i32
                     + (angle.sin() * distance * 0.8) as i32
                     + (progress * progress * 8.0 * sf) as i32;
                 if fade > 0.04 {
-                    pixels.fill_rect(x, y, s, s.max(1), confetti[index as usize % confetti.len()]);
+                    pixels.fill_rect(
+                        x,
+                        y,
+                        px_w,
+                        s.max(1),
+                        confetti[index as usize % confetti.len()],
+                    );
                 }
             }
             for index in 0..6 {
                 let angle = index as f64 / 6.0 * TAU + progress * 2.0;
                 let distance = (10.0 + progress * f64::from(pet.width) * 0.9) * sf;
-                let x = cx + (angle.cos() * distance) as i32;
+                let x = cx + (angle.cos() * distance * hxf) as i32;
                 let y = pet.base_top
                     + (f64::from(pet.height) * 0.5) as i32
                     + (angle.sin() * distance * 0.65) as i32;
@@ -1059,13 +1109,15 @@ fn draw_effect(
 
 fn draw_heart(pixels: &mut PixelCanvas, cx: i32, cy: i32, scale: i32, color: Rgb) {
     const MASK: [&str; 4] = [".X.X.", "XXXXX", ".XXX.", "..X.."];
+    let hx = pixels.horizontal_scale();
+    let width = scale * hx;
     for (row, line) in MASK.iter().enumerate() {
         for (col, ch) in line.chars().enumerate() {
             if ch == 'X' {
                 pixels.fill_rect(
-                    cx + (col as i32 - 2) * scale,
+                    cx + (col as i32 - 2) * width,
                     cy + row as i32 * scale,
-                    scale,
+                    width,
                     scale,
                     color,
                 );
@@ -1075,13 +1127,19 @@ fn draw_heart(pixels: &mut PixelCanvas, cx: i32, cy: i32, scale: i32, color: Rgb
 }
 
 fn draw_bubble_px(pixels: &mut PixelCanvas, cx: i32, cy: i32, radius: i32, phase: f64) {
+    let hx = f64::from(pixels.horizontal_scale());
     for step in 0..14 {
         let angle = f64::from(step) / 14.0 * TAU + phase;
-        let x = cx + (angle.cos() * f64::from(radius)).round() as i32;
+        let x = cx + (angle.cos() * f64::from(radius) * hx).round() as i32;
         let y = cy + (angle.sin() * f64::from(radius) * 0.85).round() as i32;
         pixels.blend(x, y, BUBBLE, 0.9);
     }
-    pixels.blend(cx - radius / 2, cy - radius / 2, WHITE, 0.9);
+    pixels.blend(
+        cx - (f64::from(radius) * hx / 2.0).round() as i32,
+        cy - radius / 2,
+        WHITE,
+        0.9,
+    );
 }
 
 fn fraction(hash: u32) -> f64 {
@@ -1211,6 +1269,7 @@ pub(crate) fn default_bubble(game: &Game) -> String {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_minigame_scene(
     canvas: &mut Canvas,
+    graphics: &mut EngineGraphics,
     scene_top: i32,
     scene_rows: i32,
     mini: &MiniGame,
@@ -1218,16 +1277,19 @@ pub(crate) fn draw_minigame_scene(
     color: bool,
     reduce_motion: bool,
 ) {
-    let w = canvas.width();
-    let pixel_h = scene_rows.max(1) * 2;
+    let cell_w = canvas.width();
+    let mode = graphics.mode();
     let night = 0.72;
     let colors = Colors::mix(night);
-    let mut pixels = PixelCanvas::new(w, pixel_h, colors.sky_top);
+    let mut pixels = PixelCanvas::for_cells(mode, cell_w, scene_rows.max(1), colors.sky_top);
+    let w = pixels.width();
+    let pixel_h = pixels.height();
+    let hscale = pixels.horizontal_scale();
     let ambient_t = anim * if reduce_motion { 0.25 } else { 1.0 };
 
     let horizon = ((f64::from(pixel_h) * 0.72).round() as i32).clamp(6, (pixel_h - 6).max(6));
     let ground_y = pixel_h - (pixel_h / 8).max(2);
-    let scale = if pixel_h >= 60 && w >= 100 { 2 } else { 1 };
+    let scale = if pixel_h >= 60 && cell_w >= 100 { 2 } else { 1 };
     let sky = Sky {
         horizon,
         pixel_h,
@@ -1243,13 +1305,13 @@ pub(crate) fn draw_minigame_scene(
     draw_flowers(&mut pixels, &colors, horizon, pixel_h, w, ambient_t);
     draw_fireflies(&mut pixels, &colors, horizon, pixel_h, w, ambient_t, night);
 
-    let margin = if w >= 100 {
+    let margin = if cell_w >= 100 {
         18
-    } else if w >= 70 {
+    } else if cell_w >= 70 {
         8
     } else {
         5
-    };
+    } * hscale;
     let span = f64::from((w - margin * 2).max(1));
     let columns = (MINI_COLUMNS.max(2) - 1) as f64;
     let column_x =
@@ -1262,8 +1324,8 @@ pub(crate) fn draw_minigame_scene(
         let progress = (item.y / MINI_ROWS).clamp(0.0, 1.0);
         let py = top_y + ((catch_y - top_y) as f64 * progress).round() as i32;
         let trail = item_color(item.kind);
-        pixels.blend(px, py - 2 * scale, trail, 0.35);
-        pixels.blend(px, py - 4 * scale, trail, 0.18);
+        pixels.blend_rect(px, py - 2 * scale, hscale, 1, trail, 0.35);
+        pixels.blend_rect(px, py - 4 * scale, hscale, 1, trail, 0.18);
         draw_mini_item(&mut pixels, item.kind, px, py, scale);
     }
 
@@ -1271,7 +1333,7 @@ pub(crate) fn draw_minigame_scene(
     pixels.ellipse_blend(
         basket_x,
         ground_y,
-        6 * scale,
+        6 * scale * hscale,
         (2 * scale).max(2),
         colors.shadow,
         0.38,
@@ -1293,9 +1355,9 @@ pub(crate) fn draw_minigame_scene(
                 let angle = index as f64 / 4.0 * TAU + 0.4;
                 let radius = (6.0 + (1.0 - fade) * 12.0) * f64::from(scale);
                 pixels.fill_rect(
-                    cx + (angle.cos() * radius) as i32,
+                    cx + (angle.cos() * radius * f64::from(hscale)) as i32,
                     cy + (angle.sin() * radius * 0.7) as i32,
-                    scale,
+                    scale * hscale,
                     scale,
                     burst,
                 );
@@ -1304,7 +1366,8 @@ pub(crate) fn draw_minigame_scene(
     }
 
     if color {
-        pixels.blit(canvas, 0, scene_top);
+        graphics.render_2d(cell_w, scene_rows.max(1), &pixels.to_rgba());
+        graphics.blit(canvas, 0, scene_top);
     } else {
         pixels.blit_mono(canvas, 0, scene_top);
     }
@@ -1327,7 +1390,8 @@ fn draw_mini_item(pixels: &mut PixelCanvas, kind: ItemKind, cx: i32, cy: i32, sc
         ItemKind::Star => &STAR,
         ItemKind::Rock => &ROCK,
     };
-    let left = cx - 2 * scale;
+    let hscale = pixels.horizontal_scale();
+    let left = cx - 2 * scale * hscale;
     let top = cy - 2 * scale;
     for (row, line) in mask.iter().enumerate() {
         for (col, ch) in line.chars().enumerate() {
@@ -1346,7 +1410,7 @@ fn draw_mini_item(pixels: &mut PixelCanvas, kind: ItemKind, cx: i32, cy: i32, sc
             };
             paint_art_pixel(
                 pixels,
-                left + col as i32 * scale,
+                left + col as i32 * scale * hscale,
                 top + row as i32 * scale,
                 scale,
                 color,
@@ -1364,7 +1428,8 @@ fn draw_basket(pixels: &mut PixelCanvas, cx: i32, top: i32, scale: i32) {
         "wwwwwwwww",
         ".w.w.w.w.",
     ];
-    let left = cx - 4 * scale;
+    let hscale = pixels.horizontal_scale();
+    let left = cx - 4 * scale * hscale;
     for (row, line) in BASKET.iter().enumerate() {
         for (col, ch) in line.chars().enumerate() {
             let color = match ch {
@@ -1375,7 +1440,7 @@ fn draw_basket(pixels: &mut PixelCanvas, cx: i32, top: i32, scale: i32) {
             };
             paint_art_pixel(
                 pixels,
-                left + col as i32 * scale,
+                left + col as i32 * scale * hscale,
                 top + row as i32 * scale,
                 scale,
                 color,

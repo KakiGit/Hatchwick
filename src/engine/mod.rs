@@ -16,24 +16,30 @@ pub mod caps;
 pub mod display;
 pub mod framebuffer;
 pub mod gpu;
+pub mod graphics;
 pub mod math;
 pub mod mesh;
 pub mod raster;
+pub mod runtime;
+pub mod terminal;
 pub mod viewport;
 
-pub use caps::{TerminalCapabilities, gpu_disabled_by_env};
+pub use caps::{TerminalCapabilities, colors_enabled, gpu_disabled_by_env};
 pub use display::{PixelMode, blit};
 pub use framebuffer::{Framebuffer, Rgb};
 pub use gpu::GpuRenderer;
+pub use graphics::{EngineConfig, EngineGraphics};
 pub use math::{Camera, Mat4, Vec3};
 pub use mesh::{Mesh, Vertex};
 pub use raster::{RenderStats, SoftwareRenderer};
+pub use runtime::{Engine, ShellGame};
+pub use terminal::{InputEvent, Terminal};
 pub use viewport::{RenderBackend, Viewport};
 
 /// Common imports for shell games built on the engine.
 pub mod prelude {
     pub use super::{
-        Camera, Framebuffer, Mat4, Mesh, PixelMode, RenderBackend, Rgb, SoftwareRenderer, Vec3,
-        Viewport,
+        Camera, EngineConfig, EngineGraphics, Framebuffer, Mat4, Mesh, PixelMode, RenderBackend,
+        Rgb, SoftwareRenderer, Vec3, Viewport,
     };
 }

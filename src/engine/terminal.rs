@@ -16,8 +16,7 @@ use crossterm::style::{
 };
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 
-use crate::app::App;
-use crate::ui::{self, Canvas};
+use crate::ui::Canvas;
 
 static PANIC_HOOK: Once = Once::new();
 
@@ -75,9 +74,11 @@ impl Terminal {
         })
     }
 
-    /// Draw only the cells that changed since the previous frame.
-    pub fn draw(&mut self, app: &App) -> io::Result<()> {
-        let (width, height) = terminal::size()?;
+    /// Present a rendered frame, emitting only the cells that changed since
+    /// the previous frame.
+    pub fn present(&mut self, frame: Canvas) -> io::Result<()> {
+        let width = frame.width().max(0) as u16;
+        let height = frame.height().max(0) as u16;
         if (width, height) != (self.width, self.height) {
             self.width = width;
             self.height = height;
@@ -85,7 +86,6 @@ impl Terminal {
             self.previous = Canvas::new(width, height).without_color();
         }
 
-        let frame = ui::render(app, width, height);
         let Self {
             stdout,
             previous,

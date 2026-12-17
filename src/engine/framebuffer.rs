@@ -67,6 +67,16 @@ impl Framebuffer {
         self.pixels.fill(background);
     }
 
+    /// Replace the framebuffer with top-down RGBA8 pixels.
+    pub fn write_rgba(&mut self, rgba: &[u8]) {
+        if rgba.len() != self.pixels.len() * 4 {
+            return;
+        }
+        for (pixel, bytes) in self.pixels.iter_mut().zip(rgba.as_chunks::<4>().0) {
+            *pixel = Rgb::new(bytes[0], bytes[1], bytes[2]);
+        }
+    }
+
     pub fn resize(&mut self, width: i32, height: i32, background: Rgb) {
         self.width = width.max(1);
         self.height = height.max(1);

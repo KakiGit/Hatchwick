@@ -2,12 +2,11 @@ use std::env;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
-use hatchwick::app::{App, Mode};
-use hatchwick::clock::{Delta, Ticker, seed_from_clock, unix_now};
+use hatchwick::app::App;
+use hatchwick::clock::{seed_from_clock, unix_now};
+use hatchwick::engine::Engine;
 use hatchwick::store::Store;
-use hatchwick::terminal::{InputEvent, Terminal};
 
 const USAGE: &str = "\
 HATCHWICK - a cozy pixel companion that lives in your terminal
@@ -23,8 +22,9 @@ OPTIONS:
 ENVIRONMENT:
     HATCHWICK_SAVE          Save file path when --save is not given
     XDG_DATA_HOME           Base for the default save location
-    NO_COLOR                Disable colors
-    HATCHWICK_GPU=0         Force the CPU 3D renderer (default: auto GPU)
+    NO_COLOR                  Disable colors
+    HATCHWICK_GPU=0           Force the CPU renderer (default: auto GPU)
+    HATCHWICK_RESOLUTION=half Use classic half-block cells (default: HD 2×2)
     HATCHWICK_REDUCED_MOTION  Calm the ambient animations
 ";
 
@@ -91,58 +91,19 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
 fn run(store: Store) -> Result<(), Box<dyn Error>> {
     let now = unix_now();
     let mut app = App::new(store, now, seed_from_clock(now));
-    let mut ticker = Ticker::new();
 
-    {
-        let mut terminal = Terminal::enter()?;
-        app.set_reliable_release(terminal.keyboard_enhanced());
-        loop {
-            apply_delta(&mut app, ticker.sample(), unix_now());
-            if app.should_quit() {
-                break;
-            }
-            terminal.draw(&app)?;
-
-            let mut wait = poll_timeout(app.mode());
-            while let Some(input) = terminal.read_event(wait)? {
-                match input {
-                    InputEvent::Key(key) => app.handle_key(key, unix_now()),
-                    InputEvent::Mouse(mouse) => {
-                        let (width, height) = terminal.size()?;
-                        app.handle_mouse(mouse, width, height, unix_now());
-                    }
-                    InputEvent::Redraw => {}
-                }
-                wait = Duration::ZERO;
-                if app.should_quit() {
-                    break;
-                }
-            }
-            if app.should_quit() {
-                break;
-            }
-        }
-    }
+    let result = {
+        // Engine startup selects the single resolution mode and GPU/CPU
+        // backend; the game runs on top of the engine loop.
+        let mut engine = Engine::start()?;
+        engine.run_game(&mut app)
+    };
+    result?;
 
     if let Some(warning) = app.exit_warning() {
         eprintln!("hatchwick: {warning}");
     }
     Ok(())
-}
-
-fn apply_delta(app: &mut App, delta: Delta, now: u64) {
-    match delta {
-        Delta::Active(elapsed) => app.tick(elapsed.as_secs_f64(), now),
-        Delta::Away(elapsed) => app.tick_away(elapsed.as_secs_f64(), now),
-    }
-}
-
-fn poll_timeout(mode: Mode) -> Duration {
-    if matches!(mode, Mode::MiniGame | Mode::Battle | Mode::Studio) {
-        Duration::from_millis(16)
-    } else {
-        Duration::from_millis(50)
-    }
 }
 
 #[cfg(test)]

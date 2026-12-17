@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use crossterm::style::Color as C;
 
 use crate::app::{App, Mode};
+use crate::engine::{EngineGraphics, PixelMode, colors_enabled as engine_colors_enabled};
 use crate::game::{DeathCause, Game, MiniGame, Species, Stage, format_age};
 
 pub const MIN_WIDTH: i32 = 50;
@@ -126,40 +127,52 @@ const ACTIONS: [(&str, &str, &str, C); 8] = [
 ];
 
 pub fn render(app: &App, width: u16, height: u16) -> Canvas {
+    render_with_mode(app, width, height, PixelMode::Quadrant)
+}
+
+/// Deterministic software-rendered preview (used by tests and capture tools).
+pub fn render_with_mode(app: &App, width: u16, height: u16, mode: PixelMode) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     if !colors_enabled() {
         canvas = canvas.without_color();
     }
+    let mut graphics = EngineGraphics::headless(mode);
+    render_into(app, &mut canvas, &mut graphics);
+    canvas
+}
+
+/// Draw the game into an engine-owned canvas using the engine's shared
+/// backend and resolution mode.
+pub fn render_into(app: &App, canvas: &mut Canvas, graphics: &mut EngineGraphics) {
     if canvas.width() < MIN_WIDTH || canvas.height() < MIN_HEIGHT {
-        draw_too_small(&mut canvas);
-        return canvas;
+        draw_too_small(canvas);
+        return;
     }
     let color = colors_enabled();
 
     match app.mode() {
-        Mode::NameEntry => draw_name_entry(&mut canvas, app, color),
-        Mode::Active => draw_main(&mut canvas, app, color),
-        Mode::Help => draw_help(&mut canvas),
+        Mode::NameEntry => draw_name_entry(canvas, app, color, graphics),
+        Mode::Active => draw_main(canvas, app, color, graphics),
+        Mode::Help => draw_help(canvas),
         Mode::ConfirmQuit => {
-            draw_below_confirm(&mut canvas, app, color);
-            draw_confirm(&mut canvas, app);
+            draw_below_confirm(canvas, app, color, graphics);
+            draw_confirm(canvas, app);
         }
-        Mode::MiniGame => draw_mini(&mut canvas, app, color),
+        Mode::MiniGame => draw_mini(canvas, app, color, graphics),
         Mode::ConfirmBattle => {
-            draw_main(&mut canvas, app, color);
-            draw_battle_confirm(&mut canvas);
+            draw_main(canvas, app, color, graphics);
+            draw_battle_confirm(canvas);
         }
-        Mode::Depot => depot::draw_depot(&mut canvas, app),
-        Mode::Battle => battle::draw_battle(&mut canvas, app, color),
-        Mode::Recover => draw_recover(&mut canvas, app),
-        Mode::Dead => draw_dead(&mut canvas, app, color),
-        Mode::Studio => studio::draw_studio(&mut canvas, app, color),
+        Mode::Depot => depot::draw_depot(canvas, app, graphics.mode()),
+        Mode::Battle => battle::draw_battle(canvas, app, color, graphics),
+        Mode::Recover => draw_recover(canvas, app),
+        Mode::Dead => draw_dead(canvas, app, color, graphics),
+        Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
     }
-    canvas
 }
 
 fn colors_enabled() -> bool {
-    env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+    engine_colors_enabled()
 }
 
 fn reduced_motion() -> bool {
@@ -176,15 +189,15 @@ fn compact_layout(canvas: &Canvas) -> bool {
     canvas.width() < 64 || canvas.height() < 15
 }
 
-fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     match app.confirm_return {
-        Mode::NameEntry => draw_name_entry(canvas, app, color),
-        Mode::Dead => draw_dead(canvas, app, color),
+        Mode::NameEntry => draw_name_entry(canvas, app, color, graphics),
+        Mode::Dead => draw_dead(canvas, app, color, graphics),
         Mode::Recover => draw_recover(canvas, app),
         Mode::Help => draw_help(canvas),
-        Mode::ConfirmBattle => draw_main(canvas, app, color),
-        Mode::Studio => studio::draw_studio(canvas, app, color),
-        _ => draw_main(canvas, app, color),
+        Mode::ConfirmBattle => draw_main(canvas, app, color, graphics),
+        Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
+        _ => draw_main(canvas, app, color, graphics),
     }
 }
 
@@ -383,7 +396,7 @@ fn draw_panel(canvas: &mut Canvas, x: i32, y: i32, width: i32, height: i32, bg: 
     }
 }
 
-fn draw_main(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_main(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let compact = compact_layout(canvas);
     let height = canvas.height();
     let (scene_rows, bottom_row, hint_row) = if compact {
@@ -395,6 +408,7 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool) {
     let bubble = scene::default_bubble(game);
     scene::draw_scene(
         canvas,
+        graphics,
         1,
         scene_rows,
         game,
@@ -443,20 +457,26 @@ fn context_hint(game: &Game) -> &'static str {
     }
 }
 
-fn draw_name_entry(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_name_entry(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let compact = canvas.width() < 72 || canvas.height() < 20;
     if compact {
-        draw_name_entry_compact(canvas, app, color);
+        draw_name_entry_compact(canvas, app, color, graphics);
     } else {
-        draw_name_entry_full(canvas, app, color);
+        draw_name_entry_full(canvas, app, color, graphics);
     }
 }
 
-fn draw_name_entry_full(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_name_entry_full(
+    canvas: &mut Canvas,
+    app: &App,
+    color: bool,
+    graphics: &mut EngineGraphics,
+) {
     let w = canvas.width();
     let height = canvas.height();
     scene::draw_scene(
         canvas,
+        graphics,
         1,
         height - 2,
         &app.game,
@@ -493,7 +513,12 @@ fn draw_name_entry_full(canvas: &mut Canvas, app: &App, color: bool) {
     );
 }
 
-fn draw_name_entry_compact(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_name_entry_compact(
+    canvas: &mut Canvas,
+    app: &App,
+    color: bool,
+    graphics: &mut EngineGraphics,
+) {
     let w = canvas.width();
     let height = canvas.height();
 
@@ -509,6 +534,7 @@ fn draw_name_entry_compact(canvas: &mut Canvas, app: &App, color: bool) {
     let scene_rows = height - 5;
     scene::draw_scene(
         canvas,
+        graphics,
         4,
         scene_rows,
         &app.game,
@@ -616,9 +642,9 @@ fn draw_help(canvas: &mut Canvas) {
     );
 }
 
-fn draw_mini(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_mini(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let Some(mini) = app.mini() else {
-        draw_main(canvas, app, color);
+        draw_main(canvas, app, color, graphics);
         return;
     };
     let compact = compact_layout(canvas);
@@ -630,6 +656,7 @@ fn draw_mini(canvas: &mut Canvas, app: &App, color: bool) {
     };
     scene::draw_minigame_scene(
         canvas,
+        graphics,
         1,
         scene_rows,
         mini,
@@ -699,21 +726,22 @@ fn draw_mini_legend(canvas: &mut Canvas, y: i32) {
     }
 }
 
-fn draw_dead(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_dead(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let full = canvas.width() >= 72 && canvas.height() >= 22;
     if full {
-        draw_dead_full(canvas, app, color);
+        draw_dead_full(canvas, app, color, graphics);
     } else {
-        draw_dead_compact(canvas, app, color);
+        draw_dead_compact(canvas, app, color, graphics);
     }
 }
 
-fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let game = app.game();
     let w = canvas.width();
     let height = canvas.height();
     scene::draw_scene(
         canvas,
+        graphics,
         1,
         height - 2,
         game,
@@ -796,7 +824,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool) {
     );
 }
 
-fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool) {
+fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let game = app.game();
     let w = canvas.width();
     let height = canvas.height();
@@ -848,6 +876,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool) {
     let scene_rows = height - 4;
     scene::draw_scene(
         canvas,
+        graphics,
         3,
         scene_rows,
         game,

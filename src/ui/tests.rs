@@ -46,6 +46,19 @@ fn screen_text(canvas: &Canvas) -> String {
     out
 }
 
+fn pixel_cell_count(canvas: &Canvas) -> usize {
+    const GLYPHS: &str = "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█";
+    canvas
+        .cells()
+        .iter()
+        .filter(|cell| {
+            GLYPHS.contains(cell.ch)
+                && (matches!(cell.bg, crossterm::style::Color::Rgb { .. })
+                    || matches!(cell.fg, crossterm::style::Color::Rgb { .. }))
+        })
+        .count()
+}
+
 fn child_game() -> Game {
     let mut game = Game::new("Mochi", 1, 9);
     game.stage = Stage::Child;
@@ -94,11 +107,7 @@ fn main_screen_shows_pixel_scene_symbol_bars_and_controls() {
     assert!(text.contains("Hi! I'm glad you're here!"));
 
     // The main screen is a half-block pixel-art scene, not a numeric dashboard.
-    let pixel_cells = canvas
-        .cells()
-        .iter()
-        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
-        .count();
+    let pixel_cells = pixel_cell_count(&canvas);
     assert!(pixel_cells > 1_200, "expected a full pixel scene");
     assert!(!text.contains("Satiety"));
     assert!(!text.contains("Discipline"));
@@ -182,11 +191,7 @@ fn mini_game_screen_shows_pixel_field_hud_and_help() {
     assert!(text.contains("Fruit +2"));
     assert!(text.contains("Star +4"));
     assert!(text.contains("Rock -3"));
-    let pixel_cells = canvas
-        .cells()
-        .iter()
-        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
-        .count();
+    let pixel_cells = pixel_cell_count(&canvas);
     assert!(pixel_cells > 1_200, "expected a pixel mini-game scene");
 }
 
@@ -261,11 +266,7 @@ fn compact_main_layout_puts_four_actions_on_top_and_bottom() {
     assert!(bottom.contains("8 ♥ Pet"));
     assert!(!bottom.contains("Meal"));
     assert!(text.contains("Mochi"));
-    let pixel_cells = canvas
-        .cells()
-        .iter()
-        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
-        .count();
+    let pixel_cells = pixel_cell_count(&canvas);
     assert!(pixel_cells > 450, "expected the compact pixel scene");
 }
 
@@ -370,11 +371,7 @@ fn depot_and_battle_screens_render_at_all_sizes() {
     let text = screen_text(&canvas);
     assert!(text.contains("DELVE"));
     assert!(text.contains("ATK"));
-    let pixel_cells = canvas
-        .cells()
-        .iter()
-        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
-        .count();
+    let pixel_cells = pixel_cell_count(&canvas);
     assert!(pixel_cells > 1_200, "expected a pixel battle map");
     let compact = screen_text(&render(&app, 50, 13));
     assert!(compact.contains("DELVE"));
@@ -459,4 +456,48 @@ fn studio_screen_shows_3d_view_and_mouse_controls() {
     let compact = screen_text(&render(&app, 50, 13));
     assert!(compact.contains("3D STUDIO"));
     assert!(!compact.contains("Terminal too small"));
+}
+
+#[test]
+fn resolution_switch_applies_to_every_2d_scene_and_the_3d_studio() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+
+    let hd = render_with_mode(&app, 80, 24, crate::engine::PixelMode::Quadrant);
+    let half = render_with_mode(&app, 80, 24, crate::engine::PixelMode::HalfBlock);
+    let quadrant_only = |canvas: &Canvas| {
+        canvas
+            .cells()
+            .iter()
+            .filter(|cell| "▘▝▖▗▚▞▛▜▙▟▌▐▄█".contains(cell.ch))
+            .count()
+    };
+    let half_blocks = |canvas: &Canvas| {
+        canvas
+            .cells()
+            .iter()
+            .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
+            .count()
+    };
+    assert!(
+        quadrant_only(&hd) > 30,
+        "HD main scene should use quadrants"
+    );
+    assert!(
+        half_blocks(&half) > 1_200,
+        "half-block main scene should render"
+    );
+
+    press(&mut app, KeyCode::Char('v'), 100);
+    assert_eq!(app.mode(), Mode::Studio);
+    let hd_studio = render_with_mode(&app, 80, 24, crate::engine::PixelMode::Quadrant);
+    let half_studio = render_with_mode(&app, 80, 24, crate::engine::PixelMode::HalfBlock);
+    assert!(
+        quadrant_only(&hd_studio) > 80,
+        "HD Studio should use quadrants"
+    );
+    assert!(
+        half_blocks(&half_studio) > 1_200,
+        "half-block Studio should render"
+    );
 }

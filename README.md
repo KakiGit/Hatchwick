@@ -37,11 +37,12 @@
   <img src="assets/studio-3d.png" alt="Hatchwick's 3D Studio: an egg, a child companion, and a crowned adult Spark rendered as low-poly 3D models on gold-rimmed pedestals using 2x2 quadrant blocks in the terminal." width="800">
 </p>
 
-Hatchwick is now a **shell-based game engine** as well as a game. Press **`V`** in Hearth mode to open the interactive 3D Studio:
+Hatchwick runs entirely on its own **shell game engine** (`hatchwick::engine`): engine start → game start. One engine-owned renderer picks the resolution mode and GPU/CPU backend **once**, and every scene in the game uses it. Press **`V`** in Hearth mode to open the interactive 3D Studio:
 
-- **Real 3D geometry** — procedural low-poly companion meshes for every life stage (and unique crowns for Spark, Dewdrop, and Pebble), built on the public `hatchwick::engine` API.
-- **GPU accelerated, with automatic fallback** — loads headless EGL + OpenGL ES at runtime (`dlopen`), renders to an off-screen framebuffer, and reads back pixels. No GPU libraries or link-time GPU dependency required; if EGL/GLES is unavailable, the pure-Rust software rasterizer takes over seamlessly. Force CPU with `HATCHWICK_GPU=0`.
-- **HD 2×2 terminal pixels** — quadrant block cells pack **4 pixels per terminal cell** (2× the horizontal detail of classic half-blocks), using a best-two-color partition for each 2×2 square.
+- **One renderer for the whole game** — the 2D Hearth scenes, Catch the Stars, Delve terrain, loot ceremony, Depot item icons, and the 3D Studio all render through the same engine context. There is no per-scene graphics switch: the whole game is GPU-accelerated or CPU-rendered, and the whole game uses the same resolution mode.
+- **GPU accelerated, with automatic fallback** — the engine loads headless EGL + OpenGL ES at runtime (`dlopen`) and creates the off-screen GPU context before the game starts. 3D companions are rasterized by the GPU; 2D scenes are uploaded and composited through the same GPU framebuffer. No GPU libraries or link-time dependency required; if EGL/GLES or any GPU step fails, the entire game falls back to the pure-Rust software renderer. Force CPU everywhere with `HATCHWICK_GPU=0`.
+- **HD 2×2 terminal pixels everywhere** — by default every scene packs **4 pixels per terminal cell** (2× the horizontal detail of classic half-blocks) using a best-two-color partition for each 2×2 square. `HATCHWICK_RESOLUTION=half` switches the entire game — 2D and 3D — to classic half-block cells.
+- **Real 3D geometry** — procedural low-poly companion meshes for every life stage (with unique crowns for Spark, Dewdrop, and Pebble), built on the public engine API.
 - **Mouse controls** — drag to orbit and rotate your companion, scroll to zoom, `R` resets the camera. The main game's care action bars are clickable too.
 - **Works over SSH and tmux** — block-cell rendering needs no image passthrough. Smaller terminal font = larger grid = more pixels; Hatchwick adapts automatically.
 
@@ -77,7 +78,7 @@ view.render(&mesh, &Camera::default(), Rgb::hex(0x1B1430));
 | 🎮 **Catch the Stars** | An 18-second pixel mini-game with a gliding basket, fruit, stars, and rocks. |
 | 🕰️ **Forgiving offline time** | Needs decay at half speed while you are away (capped at 8h); age keeps moving; crash-safe atomic saves with backup recovery. |
 | 🪶 **Tiny and fast** | Written in Rust 2024 with original pixel art and **one direct dependency** (`crossterm`). |
-| 🧊 **3D Studio + engine** | Mouse-draggable 3D companion, GPU/CPU renderer, HD quadrant pixels, and a reusable shell game engine. |
+| 🧊 **3D Studio + engine** | Mouse-draggable 3D companion, one GPU/CPU renderer and one resolution switch for the whole game, and a reusable shell game engine. |
 
 ---
 
@@ -85,7 +86,7 @@ view.render(&mesh, &Camera::default(), Rgb::hex(0x1B1430));
 
 ## ▶ Quick start
 
-**Requirements:** a recent stable Rust toolchain (edition 2024) and a terminal at least **50 × 13** cells. Truecolor is recommended; `NO_COLOR=1` gives a readable monochrome pixel ramp. Linux, macOS, and Windows terminals are supported by the crossterm layer; GPU-accelerated 3D uses headless EGL/GLES when available (Unix) and otherwise falls back to CPU.
+**Requirements:** a recent stable Rust toolchain (edition 2024) and a terminal at least **50 × 13** cells. Truecolor is recommended; `NO_COLOR=1` gives a readable monochrome pixel ramp. Linux, macOS, and Windows terminals are supported by the crossterm layer. GPU acceleration uses headless EGL/GLES when available (Unix) for the entire game; otherwise the whole game runs on the CPU renderer.
 
 ```sh
 # Run straight from source
@@ -109,9 +110,9 @@ hatchwick [--save <PATH>]
 
 ### Make it look sharper
 
-- **Zoom out / use a smaller terminal font** to give Hatchwick more cells — the layout, 2D scenes, and HD 3D Studio all scale with the grid.
-- The 3D Studio uses **HD 2×2 quadrant pixels**; the 2D scenes use **half-block pixels** (1×2).
-- GPU 3D is automatic. Set `HATCHWICK_GPU=0` to force the CPU rasterizer (useful for remote sessions or debugging).
+- **Zoom out / use a smaller terminal font** to give Hatchwick more cells — the layout, 2D scenes, and 3D Studio all scale with the grid.
+- **HD 2×2 quadrant pixels are the default for the whole game** — 2D scenes and the 3D Studio alike. Set `HATCHWICK_RESOLUTION=half` to switch the entire game to classic half-block cells (`1×2`) in one step.
+- **GPU acceleration is automatic for the whole game.** Set `HATCHWICK_GPU=0` to force the CPU renderer everywhere (useful for remote sessions or debugging).
 - `HATCHWICK_REDUCED_MOTION=1` calms ambient animations.
 
 > **A note on tmux and font size:** tmux/nested tmux cannot change your terminal font — panes inherit the outer emulator's font. For higher resolution, zoom or shrink the terminal font in your emulator profile, or use a larger grid; Hatchwick's HD quadrant renderer makes the most of every cell. See [the engine notes](docs/ENGINE.md#research-notes-what-terminals-can-actually-do) for the technical details.
@@ -204,11 +205,11 @@ Press `B` in Hearth mode and confirm to enter the **Delve**, a top-down survivor
 
 Press `V` from Hearth mode. The Studio renders your actual companion — current stage, species, and rolled character palette — as a chunky low-poly figurine on a gold-rimmed pedestal.
 
-- **GPU:** headless EGL + OpenGL ES 3 with an off-screen RGBA/depth framebuffer, loaded dynamically at runtime. The top bar shows the live backend (`GPU · NVIDIA …` or `CPU · software raster`).
-- **CPU fallback:** pure-Rust z-buffered rasterizer with matching directional lighting; automatically used if GPU libraries/context/FBO/shader fail, and forceable with `HATCHWICK_GPU=0`.
-- **Resolution:** the viewport is rendered at **2×2 pixels per terminal cell** using quadrant block glyphs and a two-color error-minimizing partition, then diff-rendered to the terminal.
+- **GPU:** headless EGL + OpenGL ES 3 with an off-screen RGBA/depth framebuffer, loaded dynamically at runtime before the game loop starts. 3D meshes use the GPU shader pipeline; 2D scenes are uploaded as RGBA surfaces and composited in the same GPU framebuffer. The top bar shows the live backend (`GPU · NVIDIA …` or `CPU · software raster`).
+- **CPU fallback:** pure-Rust z-buffered rasterizer and direct 2D surface path with matching visuals; used for the whole game if GPU libraries/context/FBO/shader fail, and forceable with `HATCHWICK_GPU=0`.
+- **One resolution switch:** the engine selects **HD 2×2 quadrant cells** (default) or **half-block cells** (`HATCHWICK_RESOLUTION=half`) once at startup and applies it to every 2D scene and the 3D Studio. Quadrant cells use a two-color error-minimizing partition, then the terminal layer diff-renders only changed cells.
 - **Input:** drag with the left mouse button to rotate, scroll to zoom, `R` to reset, arrow keys/WASD to orbit, `+`/`-` to zoom, `V`/`Esc` to return.
-- **For engine developers:** everything is public under [`hatchwick::engine`](src/engine) — math, meshes, framebuffer, software rasterizer, EGL/GLES renderer, quadrant/half-block display, capability probing, and the `Viewport` wrapper. Read the [engine guide](docs/ENGINE.md) and run `cargo run --example engine_spin`.
+- **For engine developers:** everything is public under [`hatchwick::engine`](src/engine) — `Engine` runtime and `ShellGame` loop, shared `EngineGraphics` context, mode/backend selection, math, meshes, framebuffer, software rasterizer, EGL/GLES renderer, quadrant/half-block display, capability probing, and the `Viewport` wrapper. Read the [engine guide](docs/ENGINE.md) and run `cargo run --example engine_spin`.
 
 ---
 
@@ -245,24 +246,26 @@ cargo run --example engine_spin   # engine demo with GPU/CPU fallback and mouse 
 ### Project layout
 
 ```text
-src/main.rs              argument parsing and terminal event loop (keys + mouse)
+src/main.rs              argument parsing; starts Engine and runs App on it
 src/lib.rs               library surface used by the binary and engine users
 src/clock.rs             monotonic/wall clock handling and suspend detection
 src/rng.rs               small seeded xorshift PRNG
-src/studio.rs            3D Studio state: orbit camera, drag/zoom, viewport cache
-src/app.rs               screens, input handling, autosave, recovery flow, animation
+src/studio.rs            3D Studio state: orbit camera, drag/zoom
+src/app.rs               game ShellGame implementation: screens, input, saves
 src/engine/              reusable shell game engine
+  runtime.rs             Engine::start -> game loop, input, timing, ShellGame trait
+  graphics.rs            EngineGraphics: one resolution mode + GPU/CPU backend
+  terminal.rs            raw mode, alternate screen, mouse capture, diff presenter
   math.rs                vectors, matrices, orbit camera
   mesh.rs                indexed mesh + procedural primitives
   framebuffer.rs         CPU RGBA framebuffer
   raster.rs              software z-buffer rasterizer
-  gpu.rs                 runtime EGL/GLES renderer
-  caps.rs                terminal capability and cell-pixel probes
-  display.rs             half-block + HD 2×2 quadrant blitters
-  viewport.rs            GPU-with-CPU-fallback viewport
+  gpu.rs                 runtime EGL/GLES renderer (3D meshes + 2D texture surfaces)
+  caps.rs                terminal capability, color, and cell-pixel probes
+  display.rs             half-block + HD 2×2 quadrant blitters + resolution switch
+  viewport.rs            GPU-with-CPU-fallback viewport for 2D and 3D
 src/game/                pure game rules: needs, battles, biomes, loot, depot
 src/store.rs             save codec, checksums, atomic writes, recovery
-src/terminal.rs          raw mode, alternate screen, mouse capture, diff renderer
 src/ui/                  symbol bars, scenes, Depot, Delve, 3D Studio UI
 src/recorder.rs          opt-in demo capture for README GIFs (demo-recorder feature)
 examples/engine_spin.rs  standalone engine demo (mouse orbit + GPU/CPU badge)
@@ -273,7 +276,7 @@ tools/record-gif/        GIF compositors, bundled fonts, build requirements
 .github/workflows/       CI and cross-platform release workflows
 ```
 
-The game rules have no terminal, filesystem, or clock dependency. `Game::advance(seconds)` and `Game::apply(action)` are pure state transitions; `App` turns events into animation effects and messages. Rendering composes RGB pixels into a cell canvas, then the terminal layer diffs cells and emits only changes in one buffered write per frame. The 3D Studio additionally uses the engine's GPU/CPU viewport and quadrant-cell blitter.
+The game rules have no terminal, filesystem, or clock dependency. `Game::advance(seconds)` and `Game::apply(action)` are pure state transitions; `App` implements the engine's `ShellGame` trait and turns events into animation effects and messages. `Engine::start()` enters the terminal and creates the single `EngineGraphics` context (resolution mode + GPU/CPU backend), then `Engine::run_game(&mut app)` drives the loop. Every 2D scene and 3D Studio frame goes through that shared context; the terminal layer diffs cells and emits only changes in one buffered write per frame.
 
 ### Rebuilding the README GIFs
 

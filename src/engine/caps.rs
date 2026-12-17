@@ -112,6 +112,11 @@ fn cell_pixel_size() -> Option<(u32, u32)> {
     None
 }
 
+/// True unless `NO_COLOR` is set to a non-empty value.
+pub fn colors_enabled() -> bool {
+    env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+}
+
 /// Force the CPU renderer when `HATCHWICK_GPU=0|off|false|cpu`.
 pub fn gpu_disabled_by_env() -> bool {
     matches!(

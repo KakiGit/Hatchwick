@@ -198,7 +198,8 @@ impl Recorder {
     }
 
     fn write_frame(&mut self) -> io::Result<()> {
-        let canvas = ui::render(&self.app, COLS, ROWS);
+        let canvas =
+            ui::render_with_mode(&self.app, COLS, ROWS, crate::engine::PixelMode::HalfBlock);
         for cell in canvas.cells() {
             self.out.write_all(&(cell.ch as u32).to_le_bytes())?;
             self.out.write_all(&rgb(cell.fg).to_le_bytes())?;

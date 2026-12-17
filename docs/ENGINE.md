@@ -2,7 +2,7 @@
 
 Hatchwick is both a game and a small shell game engine that other developers can build on. The engine lives in [`src/engine`](../src/engine) and is exported from the crate root as `hatchwick::engine`. It is dependency-free at the GPU layer, works over SSH/tmux, and adds no extra crates beyond the game's single `crossterm` dependency.
 
-The 3D Studio in the game (`V` in Hearth mode) is built on this engine.
+The whole game runs on top of the engine: `Engine::start()` enters the terminal and creates the shared renderer, then `Engine::run_game(&mut app)` drives the game. Hatchwick's `App` implements [`ShellGame`](../src/engine/runtime.rs), and every 2D scene and the 3D Studio (`V` in Hearth mode) renders through the same engine context.
 
 ```sh
 # Run the engine demo: orbiting crystal, mouse drag, zoom, GPU/CPU badge
@@ -13,16 +13,52 @@ cargo run --example engine_spin
 
 | Module | Purpose |
 | --- | --- |
+| `runtime` | `Engine` start, game loop, input/timing, and the `ShellGame` trait |
+| `graphics` | `EngineGraphics` and `EngineConfig`: one resolution mode and one backend shared by the whole game |
+| `terminal` | Raw mode, alternate screen, mouse capture, keyboard enhancement, cell diff presenter |
 | `math` | `Vec3`, column-major `Mat4`, perspective/look-at, orbit `Camera` |
 | `mesh` | `Vertex` + indexed `Mesh` and procedural sphere, cube, cylinder, and cone primitives |
 | `framebuffer` | CPU RGBA `Framebuffer` and `Rgb` color helpers |
 | `raster` | Pure-Rust z-buffered software rasterizer with directional shading |
 | `gpu` | Runtime-loaded headless EGL + OpenGL ES renderer (no link-time GPU dependency) |
 | `caps` | Terminal capability probes: truecolor, kitty/sixel/iTerm2 hints, tmux, and cell pixel size |
-| `display` | Converts framebuffers to terminal cells: half-block `▀` or HD 2×2 quadrant blocks |
-| `viewport` | Reusable render target that picks GPU or CPU, resizes, renders, and blits to a `Canvas` |
+| `display` | Converts framebuffers to terminal cells: half-block `▀` or HD 2×2 quadrant blocks; owns `PixelMode` |
+| `viewport` | Shared render target for 3D meshes and 2D RGBA surfaces with GPU/CPU fallback and cell blitting |
 
-Minimal usage:
+## One renderer for the whole game
+
+The engine makes two decisions once, at startup, and the game cannot override them per scene:
+
+1. **Resolution mode** (`PixelMode`): HD 2×2 quadrant cells by default, or classic half-block cells when `HATCHWICK_RESOLUTION=half`.
+2. **Render backend** (`RenderBackend`): GPU if headless EGL/OpenGL ES initialises, otherwise CPU. `HATCHWICK_GPU=0` forces CPU.
+
+`Engine::start()` builds `EngineGraphics` before `run_game` is called. `EngineGraphics` owns a single `Viewport`; every frame calls either `render_2d` (a pixel surface produced by a 2D scene) or `render_3d` (mesh + camera) and then `blit` into the terminal cell canvas. On the GPU backend, 3D meshes are rasterized by the GPU shader pipeline and 2D surfaces are uploaded as RGBA textures and composited in the same off-screen GPU framebuffer. The CPU fallback handles both paths. A GPU failure anywhere flips the whole session to CPU rather than mixing backends. UI text, panels, and bars are composed as terminal cells on top of the scene layer by the engine canvas.
+
+```rust
+use hatchwick::engine::{Engine, EngineGraphics, ShellGame};
+use hatchwick::ui::Canvas;
+
+struct MyGame { /* state */ }
+
+impl ShellGame for MyGame {
+    fn update(&mut self, delta: hatchwick::clock::Delta, now: u64) { /* tick */ }
+    fn handle_key(&mut self, key: crossterm::event::KeyEvent, now: u64) { /* input */ }
+    fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent, w: u16, h: u16, now: u64) { /* mouse */ }
+    fn draw(&mut self, canvas: &mut Canvas, graphics: &mut EngineGraphics) {
+        // graphics.mode() is the one resolution mode for the whole game;
+        // graphics.backend() is the one GPU/CPU backend for the whole game.
+        let _ = (canvas, graphics);
+    }
+    fn should_quit(&self) -> bool { false }
+    fn poll_interval(&self) -> std::time::Duration { std::time::Duration::from_millis(16) }
+}
+
+let mut game = MyGame { /* ... */ };
+let mut engine = Engine::start()?;
+engine.run_game(&mut game)?;
+```
+
+Minimal lower-level usage (`Viewport` directly, as in `examples/engine_spin.rs`):
 
 ```rust
 use hatchwick::engine::prelude::*;
@@ -53,12 +89,12 @@ CPU software fallback (no usable EGL display)
 
 Text terminals expose a grid of character cells, not pixels. On a normal 2:1 cell, a Unicode block glyph can carry sub-cell pixels:
 
-- **Half blocks** (`▀`, `▄`, `█`) pack **1×2 pixels per cell** using foreground/background colors. This is Hatchwick's 2D pixel-art mode.
-- **Quadrant blocks** (`▘ ▝ ▀ ▖ ▌ ▞ ▛ ▗ ▚ ▐ ▜ ▄ ▙ ▟ █`, U+2596–U+259F) pack **2×2 pixels per cell**. That is 4× the pixel count of one text cell and 2× the horizontal detail of half blocks. Every UTF-8 terminal, tmux, and SSH session can display them without graphics passthrough.
+- **Half blocks** (`▀`, `▄`, `█`) pack **1×2 pixels per cell** using foreground/background colors. This is the engine's classic resolution mode (`HATCHWICK_RESOLUTION=half`).
+- **Quadrant blocks** (`▘ ▝ ▀ ▖ ▌ ▞ ▛ ▗ ▚ ▐ ▜ ▄ ▙ ▟ █`, U+2596–U+259F) pack **2×2 pixels per cell**. That is 4× the pixel count of one text cell and 2× the horizontal detail of half blocks. Every UTF-8 terminal, tmux, and SSH session can display them without graphics passthrough. Hatchwick defaults to this mode for **all** 2D scenes and 3D Studio.
 
 `display::blit_quadrant` chooses the best two-color partition of each 2×2 pixel square: it tests the 14 non-trivial foreground masks and picks the one with the lowest squared RGB error. This keeps four colors readable where two-color subpixel sampling is not possible.
 
-Cell size in physical pixels can be queried with `TIOCGWINSZ` (`ws_xpixel`, `ws_ypixel` divided by `ws_col`, `ws_row`); see `caps::cell_pixel_size`. Smaller terminal fonts or zooming out (`Ctrl+-`, `Cmd+-`) create more cells and therefore more pixels. The game adapts to the grid it is given.
+Cell size in physical pixels can be queried with `TIOCGWINSZ` (`ws_xpixel`, `ws_ypixel` divided by `ws_col`, `ws_row`); see `caps::cell_pixel_size`. Smaller terminal fonts or zooming out (`Ctrl+-`, `Cmd+-`) create more cells and therefore more pixels. The game adapts to the grid it is given. The same `PixelMode` is passed to 2D scene surfaces and the 3D viewport, so changing the switch changes the resolution of every graphical scene together.
 
 **What about nested tmux or changing the font from the app?** tmux is a terminal multiplexer, not a font renderer: its panes inherit the outer terminal's font, so a nested tmux with a "smaller font" does not exist as a portable feature. Escape sequences for font-size changes are terminal-specific (xterm font ops, kitty remote control, WezTerm config), and there is no portable "set font size" sequence. Hatchwick therefore focuses on what is portable: more pixels per cell, adaptive cell sizes, and truecolor block rendering. If you control the terminal profile, a smaller font or zooming out gives the app a larger grid to fill.
 
@@ -71,7 +107,7 @@ Cell size in physical pixels can be queried with `TIOCGWINSZ` (`ws_xpixel`, `ws_
 | Sixel | Pixel-perfect raster | foot, mlterm, contour, xterm with sixel, WezTerm; tmux passthrough is best-effort | Large payloads and slower over SSH |
 | iTerm2 OSC 1337 images | Pixel-perfect raster | iTerm2 and compatible terminals | Simple inline image protocol |
 
-Hatchwick's engine uses the universal block-cell path today and leaves room for a protocol backend that uploads a viewport texture directly. `TerminalCapabilities` already probes kitty/sixel/iTerm2 environment hints.
+Hatchwick's engine uses the universal block-cell path today and leaves room for a protocol backend that uploads a viewport texture directly. It produces the same visual result on GPU and CPU backends; `TerminalCapabilities` already probes kitty/sixel/iTerm2 environment hints.
 
 ### Headless GPU rendering
 
@@ -79,10 +115,12 @@ There is no need for a window to use the GPU from a terminal game. The engine:
 
 1. Loads `libEGL` and `libGLESv2` at runtime with `dlopen`/`dlsym` (no link-time dependency, and builds still work on machines without GPU libraries).
 2. Creates a headless EGL display using `EGL_EXT_platform_device` or `EGL_MESA_platform_surfaceless` (falling back to the default EGL display), then an OpenGL ES 2/3 context with no window surface.
-3. Renders into an off-screen framebuffer object (RGBA8 color + depth24 renderbuffer) with a small vertex/fragment shader matching the software lighting.
-4. Reads pixels back with `glReadPixels`, flips the rows, and packs them into terminal cells.
+3. Renders into an off-screen framebuffer object (RGBA8 color + depth24 renderbuffer):
+   - **2D scenes:** the engine uploads the RGBA surface as a nearest-filtered texture and composites a full-screen textured quad in the GPU framebuffer.
+   - **3D scenes:** vertices and indices are uploaded and drawn with a small lighting shader matching the software renderer.
+4. Reads pixels back with `glReadPixels`, flips the rows, and packs them into terminal cells using the active resolution mode.
 
-If any step fails — missing libraries, no EGL display, shader/FBO failure, a GL error during a draw, or a resize failure — `Viewport` logs the reason in `RenderBackend::Software` and draws with the pure-Rust rasterizer instead. `HATCHWICK_GPU=0` (or `off`, `false`, `cpu`) forces the CPU path. The GPU path was selected automatically on the NVIDIA RTX 5070 test machine with OpenGL ES 3.2 via headless EGL; the CPU renderer produces the same framing and shading and is covered by tests.
+If any step fails — missing libraries, no EGL display, shader/FBO failure, a GL error during a 2D or 3D draw, or a resize failure — `Viewport` records the reason in `RenderBackend::Software` and the **whole session** continues with the pure-Rust rasterizer and direct 2D copy. `HATCHWICK_GPU=0` (or `off`, `false`, `cpu`) forces CPU from startup. The GPU path was selected automatically on an NVIDIA RTX 5070 test machine with OpenGL ES 3.2 via headless EGL; CPU/GPU 2D orientation and 3D framing are covered by tests.
 
 ### Mouse and keyboard input
 
@@ -92,7 +130,8 @@ If any step fails — missing libraries, no EGL display, shader/FBO failure, a G
 
 ## Notes on limits and future work
 
-- `glReadPixels` is a synchronous readback. It is cheap for a small viewport (Hatchwick renders a few thousand triangles into a grid-sized framebuffer), but a future Kitty graphics backend could keep frames on the GPU and send compressed pixel data without readback.
+- `glReadPixels` is a synchronous readback. It is cheap for grid-sized framebuffers (a few thousand triangles or a few ten-thousand 2D pixels), but a future Kitty graphics backend could keep both 2D and 3D frames on the GPU and send compressed pixel data without readback.
+- 2D scenes are authored as CPU-side procedural pixel surfaces, then presented through the selected engine backend. This keeps the pixel-art generators simple and identical across backends while still ensuring every frame goes through the active engine renderer.
 - Quadrant blocks cannot represent more than two colors per 2×2 square; dithering or a Kitty/Sixel backend would be needed for photographic images.
 - Terminals report cell pixel size inconsistently. The engine defaults to square-ish quadrant pixels and computes physical aspect from the cell rectangle; if a terminal reports `ws_xpixel`/`ws_ypixel`, the capability probe exposes it for games that want exact ratios.
 

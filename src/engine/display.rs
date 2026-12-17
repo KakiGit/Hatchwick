@@ -10,9 +10,10 @@ use crate::ui::Canvas;
 
 use super::framebuffer::{Framebuffer, Rgb};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PixelMode {
     HalfBlock,
+    #[default]
     Quadrant,
 }
 
@@ -21,6 +22,34 @@ impl PixelMode {
         match self {
             Self::HalfBlock => "half-block",
             Self::Quadrant => "HD 2×2",
+        }
+    }
+
+    /// Pixels per terminal cell horizontally (vertical is always 2).
+    pub fn horizontal_scale(self) -> i32 {
+        match self {
+            Self::HalfBlock => 1,
+            Self::Quadrant => 2,
+        }
+    }
+
+    /// Framebuffer pixel dimensions for a rectangle measured in terminal cells.
+    pub fn pixel_size(self, cells_width: i32, cells_height: i32) -> (i32, i32) {
+        (
+            cells_width.max(1) * self.horizontal_scale(),
+            cells_height.max(1) * 2,
+        )
+    }
+
+    /// Whole-game resolution switch, read once by the engine at startup.
+    /// Defaults to HD quadrant cells; `HATCHWICK_RESOLUTION=half` opts out.
+    pub fn from_env() -> Self {
+        let value = std::env::var("HATCHWICK_RESOLUTION")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match value.as_str() {
+            "half" | "half-block" | "halfblock" | "classic" | "1" => Self::HalfBlock,
+            _ => Self::Quadrant,
         }
     }
 }

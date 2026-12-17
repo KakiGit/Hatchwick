@@ -1,10 +1,8 @@
 //! State for the interactive 3D companion studio.
 
-use std::cell::RefCell;
-
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use crate::engine::{Camera, Viewport};
+use crate::engine::Camera;
 
 const DRAG_YAW_SPEED: f32 = 0.035;
 const DRAG_PITCH_SPEED: f32 = 0.028;
@@ -15,7 +13,6 @@ const MAX_DISTANCE: f32 = 9.0;
 
 pub(crate) struct StudioState {
     pub camera: Camera,
-    pub viewport: RefCell<Option<Viewport>>,
     dragging: bool,
     last_cursor: Option<(u16, u16)>,
 }
@@ -24,7 +21,6 @@ impl StudioState {
     pub fn new() -> Self {
         Self {
             camera: Camera::default(),
-            viewport: RefCell::new(None),
             dragging: false,
             last_cursor: None,
         }

@@ -1,15 +1,19 @@
 use std::collections::VecDeque;
 use std::path::Path;
+use std::time::Duration;
 
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use crate::clock::Delta;
+use crate::engine::{EngineGraphics, ShellGame};
 use crate::game::battle::{Battle, BattleState};
 use crate::game::items::{DEPOT_COLS, DEPOT_ROWS, Item};
 use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span};
 use crate::store::{LoadOutcome, Saved, Store};
 use crate::studio::StudioState;
+use crate::ui::{self, Canvas};
 
 pub(crate) const LOG_LIMIT: usize = 3;
 const AUTOSAVE_SECS: f64 = 30.0;
@@ -1139,6 +1143,43 @@ impl App {
                 self.log(format!("Save failed: {error}"));
                 false
             }
+        }
+    }
+}
+
+impl ShellGame for App {
+    fn on_ready(&mut self, keyboard_enhanced: bool) {
+        self.set_reliable_release(keyboard_enhanced);
+    }
+
+    fn update(&mut self, delta: Delta, now: u64) {
+        match delta {
+            Delta::Active(elapsed) => self.tick(elapsed.as_secs_f64(), now),
+            Delta::Away(elapsed) => self.tick_away(elapsed.as_secs_f64(), now),
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent, now: u64) {
+        App::handle_key(self, key, now);
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent, width: u16, height: u16, now: u64) {
+        App::handle_mouse(self, mouse, width, height, now);
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas, graphics: &mut EngineGraphics) {
+        ui::render_into(self, canvas, graphics);
+    }
+
+    fn should_quit(&self) -> bool {
+        self.should_quit
+    }
+
+    fn poll_interval(&self) -> Duration {
+        if matches!(self.mode, Mode::MiniGame | Mode::Battle | Mode::Studio) {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(50)
         }
     }
 }

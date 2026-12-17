@@ -201,6 +201,32 @@ impl Viewport {
         self.stats
     }
 
+    /// Present a top-down RGBA8 surface of the same dimensions as this
+    /// viewport's framebuffer. On the GPU backend the surface is uploaded and
+    /// composited in the off-screen framebuffer; on CPU it is copied directly.
+    pub fn render_2d_rgba(&mut self, rgba: &[u8]) -> RenderStats {
+        let width = self.framebuffer.width();
+        let height = self.framebuffer.height();
+        if let Some(gpu) = self.gpu.as_mut() {
+            match gpu.render_texture(width, height, rgba, &mut self.framebuffer) {
+                Ok(()) => {
+                    self.stats = RenderStats {
+                        triangles: 2,
+                        filled_pixels: (width * height) as usize,
+                    };
+                    return self.stats;
+                }
+                Err(reason) => self.disable_gpu(reason),
+            }
+        }
+        self.framebuffer.write_rgba(rgba);
+        self.stats = RenderStats {
+            triangles: 0,
+            filled_pixels: (width * height) as usize,
+        };
+        self.stats
+    }
+
     /// Copy the latest frame into terminal cells at `(ox, oy)`.
     pub fn blit(&self, canvas: &mut Canvas, ox: i32, oy: i32) {
         display::blit(&self.framebuffer, canvas, ox, oy, self.mode);
@@ -261,6 +287,41 @@ mod tests {
                 .iter()
                 .any(|pixel| *pixel != Rgb::new(12, 10, 24))
         );
+    }
+
+    #[test]
+    fn two_d_surface_preserves_top_row_on_gpu_or_cpu() {
+        let mut viewport = Viewport::new(4, 2, PixelMode::Quadrant);
+        // 8 x 4 pixels: top-left red, top-right green, bottom-left blue,
+        // bottom-right white, with a gradient in the middle.
+        let (w, h) = (8, 4);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let (r, g, b) = if y < 2 {
+                    if x < 4 { (255, 0, 0) } else { (0, 255, 0) }
+                } else if x < 4 {
+                    (0, 0, 255)
+                } else {
+                    (255, 255, 255)
+                };
+                rgba[i..i + 4].copy_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let was_gpu = viewport.backend().is_gpu();
+        viewport.render_2d_rgba(&rgba);
+        if was_gpu {
+            assert!(
+                viewport.backend().is_gpu(),
+                "GPU 2D path fell back unexpectedly"
+            );
+        }
+        let fb = viewport.framebuffer();
+        assert_eq!(fb.get(0, 0), Some(Rgb::new(255, 0, 0)));
+        assert_eq!(fb.get(7, 0), Some(Rgb::new(0, 255, 0)));
+        assert_eq!(fb.get(0, 3), Some(Rgb::new(0, 0, 255)));
+        assert_eq!(fb.get(7, 3), Some(Rgb::new(255, 255, 255)));
     }
 
     #[test]

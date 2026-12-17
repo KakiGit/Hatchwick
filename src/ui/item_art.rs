@@ -324,13 +324,15 @@ pub fn draw_icon_at(
 ) {
     let size = size.clamp(3, ART_SIZE);
     let art = bitmap(appearance, kind, size);
+    let hscale = pixels.horizontal_scale();
+    let left = left * hscale;
     for (index, pixel) in art.into_iter().enumerate() {
         let Some(color) = pixel else {
             continue;
         };
-        let x = left + index as i32 % size;
+        let x = left + (index as i32 % size) * hscale;
         let y = top + index as i32 / size;
-        pixels.set(x, y, color);
+        pixels.fill_rect(x, y, hscale, 1, color);
     }
 }
 
@@ -346,16 +348,19 @@ pub fn draw_icon_centered(
     scale: i32,
 ) {
     let size = size.clamp(3, ART_SIZE);
-    let left = cx - (size * scale) / 2;
-    let top = cy - (size * scale) / 2;
+    let hscale = pixels.horizontal_scale();
+    let width = size * scale * hscale;
+    let height = size * scale;
+    let left = cx - width / 2;
+    let top = cy - height / 2;
     let art = bitmap(appearance, kind, size);
     for (index, pixel) in art.into_iter().enumerate() {
         let Some(color) = pixel else {
             continue;
         };
-        let x = left + (index as i32 % size) * scale;
+        let x = left + (index as i32 % size) * scale * hscale;
         let y = top + (index as i32 / size) * scale;
-        pixels.fill_rect(x, y, scale, scale, color);
+        pixels.fill_rect(x, y, scale * hscale, scale, color);
     }
 }
 

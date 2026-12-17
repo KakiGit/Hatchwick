@@ -395,3 +395,203 @@ fn quitting_from_the_first_name_screen_never_writes_a_placeholder() {
     assert!(app.should_quit);
     assert!(matches!(store.load(), LoadOutcome::Missing));
 }
+
+#[test]
+fn battle_requires_confirmation_and_can_be_fled() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+
+    press(&mut app, KeyCode::Char('b'), 100);
+    assert_eq!(app.mode(), Mode::ConfirmBattle);
+    press(&mut app, KeyCode::Char('n'), 100);
+    assert_eq!(app.mode(), Mode::Active);
+
+    press(&mut app, KeyCode::Char('b'), 100);
+    press(&mut app, KeyCode::Char('y'), 100);
+    assert_eq!(app.mode(), Mode::Battle);
+    assert!(app.battle().is_some());
+
+    app.tick(0.2, 100);
+    assert!(app.mode() == Mode::Battle);
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert!(app.battle().is_none());
+    assert!(app.messages().iter().any(|m| m.contains("fled the Delve")));
+}
+
+#[test]
+fn battle_victory_awards_generated_loot_and_saves() {
+    use crate::game::battle::BATTLE_DURATION;
+
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('b'), 100);
+    press(&mut app, KeyCode::Char('y'), 100);
+    let before_items = app.game().depot().item_count();
+    {
+        let battle = app.battle.as_mut().expect("battle");
+        battle.enemies.clear();
+        battle.time = BATTLE_DURATION - 0.05;
+    }
+    app.tick(0.1, 100);
+    assert_eq!(app.mode(), Mode::Battle);
+    assert!(app.battle.as_ref().expect("battle").finished());
+    assert_eq!(app.game().depot().item_count(), before_items + 2);
+    assert_eq!(app.battle_loot.len(), 2);
+    assert!(
+        app.battle_loot.iter().all(|item| !item.name.is_empty()),
+        "generated loot should have names and appearances"
+    );
+    let saved = load(&store);
+    assert_eq!(&saved.game, app.game());
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert!(app.battle().is_none());
+}
+
+#[test]
+fn depot_swap_moves_items_and_changes_adjacency_bonus() {
+    use crate::game::items::{
+        Depot, Item, ItemKind as GearKind, Rarity, StatKind, Synergy, SynergyTarget,
+    };
+
+    let (_dir, store) = temp_store();
+    let mut game = child_game();
+    game.depot = Depot::empty();
+    let weapon = Item::from_parts(8, GearKind::Weapon, Rarity::Common);
+    let mut booster = Item::from_parts(7, GearKind::Decor, Rarity::Common);
+    booster.synergy = Synergy {
+        stat: StatKind::Attack,
+        amount: 4,
+        target: SynergyTarget::Weapons,
+    };
+    let base_attack = weapon.stats.attack;
+    game.depot.slots[5] = Some(weapon);
+    game.depot.slots[6] = Some(booster);
+    assert_eq!(
+        game.battle_stats().attack,
+        game.character.stats.attack + base_attack + 4
+    );
+    store.save(&game, 100).expect("save");
+
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('d'), 100);
+    assert_eq!(app.mode(), Mode::Depot);
+    assert_eq!(app.depot_cursor, 5);
+    press(&mut app, KeyCode::Right, 100);
+    assert_eq!(app.depot_cursor, 6);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.depot_held, Some(6));
+    // Move the booster to a far corner: the weapon loses the aura.
+    press(&mut app, KeyCode::Down, 100);
+    press(&mut app, KeyCode::Down, 100);
+    press(&mut app, KeyCode::Left, 100);
+    assert_eq!(app.depot_cursor, 9);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.depot_held, None);
+    assert!(app.game().depot().get(9).is_some());
+    assert!(app.game().depot().get(6).is_none());
+    assert_eq!(
+        app.game().battle_stats().attack,
+        game.character.stats.attack + base_attack
+    );
+    assert_eq!(&load(&store).game, app.game());
+
+    // Discard removes the selected item and persists.
+    press(&mut app, KeyCode::Char('x'), 100);
+    assert!(app.game().depot().get(9).is_none());
+    assert_eq!(&load(&store).game, app.game());
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.mode(), Mode::Active);
+}
+
+#[test]
+fn holding_a_direction_moves_the_mini_basket_until_release() {
+    use crossterm::event::{KeyEventKind, KeyEventState};
+
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    assert_eq!(app.mode(), Mode::MiniGame);
+    let start = app.mini().expect("mini").player;
+
+    app.handle_key(key(KeyCode::Left), 100);
+    for _ in 0..8 {
+        app.tick(0.05, 100);
+    }
+    let moved = app.mini().expect("mini").player;
+    assert!(moved < start, "holding left should move continuously");
+
+    app.handle_key(
+        KeyEvent {
+            code: KeyCode::Left,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        },
+        100,
+    );
+    for _ in 0..8 {
+        app.tick(0.05, 100);
+    }
+    assert_eq!(app.mini().expect("mini").player, moved);
+}
+
+#[test]
+fn battle_responds_to_held_movement_keys() {
+    use crossterm::event::{KeyEventKind, KeyEventState};
+
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('b'), 100);
+    press(&mut app, KeyCode::Char('y'), 100);
+    let start_x = app.battle().expect("battle").player_x;
+    app.handle_key(key(KeyCode::Char('d')), 100);
+    for _ in 0..6 {
+        app.tick(0.05, 100);
+    }
+    let moved_x = app.battle().expect("battle").player_x;
+    assert!(moved_x > start_x, "holding D should move the player");
+    app.handle_key(
+        KeyEvent {
+            code: KeyCode::Char('d'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        },
+        100,
+    );
+    for _ in 0..6 {
+        app.tick(0.05, 100);
+    }
+    assert!((app.battle().expect("battle").player_x - moved_x).abs() < 0.001);
+}
+
+#[test]
+fn legacy_terminals_can_tap_the_mini_basket_once() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    app.set_reliable_release(false);
+    press(&mut app, KeyCode::Char('3'), 100);
+    let start = app.mini().expect("mini").player;
+    // A fresh press moves exactly one column on a terminal without key-up.
+    app.handle_key(key(KeyCode::Left), 100);
+    assert_eq!(app.mini().expect("mini").player, start - 1);
+    for _ in 0..10 {
+        app.tick(0.05, 100);
+    }
+    assert_eq!(app.mini().expect("mini").player, start - 1);
+    // When auto-repeat presses arrive, movement continues smoothly.
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Left), 100);
+    }
+    for _ in 0..8 {
+        app.tick(0.05, 100);
+    }
+    assert!(app.mini().expect("mini").player < start - 1);
+}

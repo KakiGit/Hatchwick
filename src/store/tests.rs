@@ -245,3 +245,23 @@ fn missing_file_is_not_confused_with_corruption() {
     .expect("backup");
     assert!(matches!(store.load(), LoadOutcome::Missing));
 }
+
+#[test]
+fn older_hatchwick_saves_without_depot_fields_get_a_starter_kit() {
+    let game = Game::new("Mochi", 1, 1);
+    let text = encode(&game, 9);
+    let (_, body) = text.split_once('\n').expect("header");
+    let stripped: String = body
+        .lines()
+        .filter(|line| !line.starts_with("hatch_seed=") && !line.starts_with("depot="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let legacy = format!(
+        "HATCHWICK 1 {:016x}\n{stripped}",
+        checksum(stripped.as_bytes())
+    );
+    let saved = decode(&legacy).expect("older save loads");
+    assert_eq!(saved.game.name, "Mochi");
+    assert_eq!(saved.game.depot().item_count(), 2);
+    assert_eq!(saved.game.depot().weapons().len(), 1);
+}

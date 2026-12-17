@@ -89,7 +89,30 @@ pub(crate) fn sprite_for(game: &Game) -> PetSprite {
             _ => (ADULT_DEWDROP, DEWDROP_PALETTE),
         },
     };
-    new_sprite(art, palette)
+    let mut sprite = new_sprite(art, palette);
+    apply_character_look(&mut sprite.palette, game.character.palette);
+    sprite
+}
+
+fn apply_character_look(palette: &mut Palette, look: u8) {
+    const TINTS: [Option<u32>; 6] = [
+        None,
+        Some(0xFFBFA8),
+        Some(0x9BE8B8),
+        Some(0xB8A7FF),
+        Some(0xA8D8FF),
+        Some(0xFFA6C8),
+    ];
+    let Some(tint) = TINTS.get(look as usize).copied().flatten() else {
+        return;
+    };
+    let tint = Rgb::hex(tint);
+    let amount = 0.26;
+    palette.body = palette.body.lerp(tint, amount);
+    palette.light = palette.light.lerp(tint, amount * 0.7);
+    palette.shade = palette.shade.lerp(tint, amount);
+    palette.accent = palette.accent.lerp(tint, amount * 0.5);
+    palette.accent_hi = palette.accent_hi.lerp(tint, amount * 0.4);
 }
 
 fn new_sprite(art: &'static str, palette: Palette) -> PetSprite {

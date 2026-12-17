@@ -94,6 +94,7 @@ fn run(store: Store) -> Result<(), Box<dyn Error>> {
 
     {
         let mut terminal = Terminal::enter()?;
+        app.set_reliable_release(terminal.keyboard_enhanced());
         loop {
             apply_delta(&mut app, ticker.sample(), unix_now());
             if app.should_quit() {
@@ -129,7 +130,7 @@ fn apply_delta(app: &mut App, delta: Delta, now: u64) {
 }
 
 fn poll_timeout(mode: Mode) -> Duration {
-    if mode == Mode::MiniGame {
+    if matches!(mode, Mode::MiniGame | Mode::Battle) {
         Duration::from_millis(16)
     } else {
         Duration::from_millis(50)

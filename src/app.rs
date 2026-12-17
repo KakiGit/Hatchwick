@@ -3,6 +3,8 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::game::battle::{Battle, BattleState};
+use crate::game::items::{DEPOT_COLS, DEPOT_ROWS, Item};
 use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span};
 use crate::store::{LoadOutcome, Saved, Store};
 
@@ -11,6 +13,7 @@ const AUTOSAVE_SECS: f64 = 30.0;
 const MESSAGE_FRESH_SECS: f64 = 3.5;
 const MAX_NAME_LEN: usize = 12;
 const DEFAULT_NAME: &str = "Mochi";
+const MINI_HOLD_STEP: f64 = 0.075;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -19,8 +22,125 @@ pub enum Mode {
     Help,
     ConfirmQuit,
     MiniGame,
+    ConfirmBattle,
+    Depot,
+    Battle,
     Recover,
     Dead,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Hold {
+    held: bool,
+    repeating: bool,
+    age: f64,
+}
+
+impl Hold {
+    fn press(&mut self, repeated: bool) {
+        if self.held || repeated {
+            self.repeating = true;
+        }
+        self.held = true;
+        self.age = 0.0;
+    }
+
+    fn release(&mut self) {
+        *self = Self::default();
+    }
+
+    fn advance(&mut self, dt: f64, reliable_release: bool, allow_grace: bool) -> bool {
+        if !self.held {
+            return false;
+        }
+        self.age += dt;
+        if reliable_release {
+            if self.age > 5.0 {
+                self.release();
+                return false;
+            }
+            return true;
+        }
+        if self.repeating {
+            if self.age > 0.14 {
+                self.release();
+                return false;
+            }
+            true
+        } else if allow_grace {
+            // Legacy terminals send auto-repeat presses but no key-up event.
+            // Give a fresh tap a short nudge, then wait for auto-repeat.
+            if self.age > 0.20 {
+                self.release();
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Holds {
+    left: Hold,
+    right: Hold,
+    up: Hold,
+    down: Hold,
+}
+
+impl Holds {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn direction(code: &KeyCode) -> Option<u8> {
+        match code {
+            KeyCode::Left | KeyCode::Char('a' | 'A') => Some(0),
+            KeyCode::Right | KeyCode::Char('d' | 'D') => Some(1),
+            KeyCode::Up | KeyCode::Char('w' | 'W') => Some(2),
+            KeyCode::Down | KeyCode::Char('s' | 'S') => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Returns true when this is a fresh press (not an auto-repeat).
+    fn press(&mut self, code: &KeyCode, repeated: bool) -> bool {
+        let Some(direction) = Self::direction(code) else {
+            return false;
+        };
+        let hold = match direction {
+            0 => &mut self.left,
+            1 => &mut self.right,
+            2 => &mut self.up,
+            _ => &mut self.down,
+        };
+        let fresh = !hold.held && !repeated;
+        hold.press(repeated);
+        fresh
+    }
+
+    fn release(&mut self, code: &KeyCode) {
+        match Self::direction(code) {
+            Some(0) => self.left.release(),
+            Some(1) => self.right.release(),
+            Some(2) => self.up.release(),
+            Some(3) => self.down.release(),
+            _ => {}
+        }
+    }
+
+    fn axes(&mut self, dt: f64, reliable_release: bool, allow_grace: bool) -> (f64, f64) {
+        let left = self.left.advance(dt, reliable_release, allow_grace);
+        let right = self.right.advance(dt, reliable_release, allow_grace);
+        let up = self.up.advance(dt, reliable_release, allow_grace);
+        let down = self.down.advance(dt, reliable_release, allow_grace);
+        (
+            f64::from(right) - f64::from(left),
+            f64::from(down) - f64::from(up),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +217,15 @@ pub struct App {
     pub(crate) anim_time: f64,
     pub(crate) night: f64,
     pub(crate) effect: Option<Effect>,
+    pub(crate) battle: Option<Battle>,
+    pub(crate) battle_loot: Vec<Item>,
+    pub(crate) depot_cursor: usize,
+    pub(crate) depot_held: Option<usize>,
+    pub(crate) depot_message: String,
+    battle_rewarded: bool,
+    reliable_release: bool,
+    holds: Holds,
+    mini_step_timer: f64,
     message_age: f64,
     autosave: f64,
     store: Store,
@@ -120,6 +249,15 @@ impl App {
             anim_time: 0.0,
             night: 0.0,
             effect: None,
+            battle: None,
+            battle_loot: Vec::new(),
+            depot_cursor: 0,
+            depot_held: None,
+            depot_message: String::new(),
+            battle_rewarded: false,
+            reliable_release: true,
+            holds: Holds::default(),
+            mini_step_timer: 0.0,
             message_age: 0.0,
             autosave: 0.0,
             store,
@@ -152,6 +290,15 @@ impl App {
 
     pub fn mini(&self) -> Option<&MiniGame> {
         self.mini.as_ref()
+    }
+
+    pub fn battle(&self) -> Option<&Battle> {
+        self.battle.as_ref()
+    }
+
+    /// Tell the app whether the terminal reports key-release events.
+    pub fn set_reliable_release(&mut self, reliable: bool) {
+        self.reliable_release = reliable;
     }
 
     pub fn messages(&self) -> &VecDeque<String> {
@@ -189,6 +336,14 @@ impl App {
             self.tick_mini(dt, now);
             return;
         }
+        if self.mode == Mode::Battle {
+            self.tick_battle(dt, now);
+            return;
+        }
+        if self.mode == Mode::Depot {
+            self.holds.clear();
+            return;
+        }
         if !self.simulating() {
             return;
         }
@@ -216,6 +371,16 @@ impl App {
         }
         if self.mode == Mode::MiniGame {
             self.abort_mini(now);
+        }
+        if self.mode == Mode::Battle {
+            self.battle = None;
+            self.battle_loot.clear();
+            self.holds.clear();
+            self.mode = Mode::Active;
+        }
+        if matches!(self.mode, Mode::ConfirmBattle | Mode::Depot) {
+            self.holds.clear();
+            self.mode = Mode::Active;
         }
         if !matches!(self.mode, Mode::Active | Mode::Help | Mode::ConfirmQuit) {
             return;
@@ -267,6 +432,22 @@ impl App {
     }
 
     fn tick_mini(&mut self, dt: f64, now: u64) {
+        let (dx, _) = self.holds.axes(dt, self.reliable_release, false);
+        if dx != 0.0 {
+            self.mini_step_timer -= dt;
+            if self.mini_step_timer <= 0.0 {
+                if let Some(mini) = self.mini.as_mut() {
+                    if dx < 0.0 {
+                        mini.move_left();
+                    } else {
+                        mini.move_right();
+                    }
+                }
+                self.mini_step_timer = MINI_HOLD_STEP;
+            }
+        } else {
+            self.mini_step_timer = 0.0;
+        }
         let Some(mini) = self.mini.as_mut() else {
             self.mode = Mode::Active;
             return;
@@ -277,8 +458,39 @@ impl App {
         }
     }
 
+    fn tick_battle(&mut self, dt: f64, now: u64) {
+        let (dx, dy) = self.holds.axes(dt, self.reliable_release, true);
+        let finished = if let Some(battle) = self.battle.as_mut() {
+            battle.tick(dt, dx, dy);
+            battle.finished()
+        } else {
+            self.mode = Mode::Active;
+            return;
+        };
+        if finished && !self.battle_rewarded {
+            self.battle_rewarded = true;
+            let (victory, kills, time) = self
+                .battle
+                .as_ref()
+                .map(|battle| {
+                    (
+                        battle.state == BattleState::Victory,
+                        battle.kills,
+                        battle.time,
+                    )
+                })
+                .unwrap_or((false, 0, 0.0));
+            let (loot, events) = self.game.finish_battle(victory, kills, time);
+            self.battle_loot = loot;
+            self.record_events(events);
+            self.autosave = 0.0;
+            self.save_now(now);
+        }
+    }
+
     fn finish_mini(&mut self, summary: MiniSummary, now: u64) {
         self.mini = None;
+        self.holds.clear();
         self.mode = if self.game.alive {
             Mode::Active
         } else {
@@ -307,6 +519,7 @@ impl App {
 
     pub fn handle_key(&mut self, key: KeyEvent, now: u64) {
         if key.kind == KeyEventKind::Release {
+            self.holds.release(&key.code);
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -318,13 +531,22 @@ impl App {
         if key.modifiers.contains(KeyModifiers::ALT) {
             return;
         }
+        let repeated = key.kind == KeyEventKind::Repeat;
+        let fresh_press = self.holds.press(&key.code, repeated);
 
         match self.mode {
             Mode::NameEntry => self.key_name(key, now),
-            Mode::Active => self.key_active(key, now),
+            Mode::Active => {
+                if !repeated {
+                    self.key_active(key, now);
+                }
+            }
             Mode::Help => self.key_help(key),
             Mode::ConfirmQuit => self.key_confirm(key, now),
-            Mode::MiniGame => self.key_mini(key, now),
+            Mode::MiniGame => self.key_mini(key, fresh_press, now),
+            Mode::ConfirmBattle => self.key_battle_confirm(key, now),
+            Mode::Depot => self.key_depot(key, now),
+            Mode::Battle => self.key_battle(key, now),
             Mode::Recover => self.key_recover(key, now),
             Mode::Dead => self.key_dead(key),
         }
@@ -336,6 +558,13 @@ impl App {
             Mode::Recover => self.should_quit = true,
             Mode::MiniGame => {
                 self.abort_mini(now);
+                self.open_confirm();
+            }
+            Mode::Battle | Mode::ConfirmBattle | Mode::Depot => {
+                self.battle = None;
+                self.battle_loot.clear();
+                self.holds.clear();
+                self.mode = Mode::Active;
                 self.open_confirm();
             }
             _ => self.open_confirm(),
@@ -374,9 +603,161 @@ impl App {
             '6' => self.care(Action::Medicine, now),
             '7' => self.care(Action::Train, now),
             '8' => self.care(Action::Pet, now),
+            'b' => self.open_battle_confirm(),
+            'd' | 'i' => self.open_depot(),
             'h' | '?' => self.mode = Mode::Help,
             's' => self.manual_save(now),
             'q' => self.open_confirm(),
+            _ => {}
+        }
+    }
+
+    fn open_battle_confirm(&mut self) {
+        if let Err(reason) = self.game.can_battle() {
+            self.log(reason);
+        } else {
+            self.holds.clear();
+            self.mode = Mode::ConfirmBattle;
+        }
+    }
+
+    fn start_battle(&mut self, now: u64) {
+        if let Err(reason) = self.game.can_battle() {
+            self.log(reason);
+            self.mode = Mode::Active;
+            return;
+        }
+        let seed = now.rotate_left(17)
+            ^ self.game.hatch_seed.rotate_left(7)
+            ^ self.game.age.to_bits()
+            ^ u64::from(self.game.generation);
+        self.battle = Some(Battle::new(&self.game, seed));
+        self.battle_loot.clear();
+        self.battle_rewarded = false;
+        self.holds.clear();
+        self.mode = Mode::Battle;
+    }
+
+    fn key_battle_confirm(&mut self, key: KeyEvent, now: u64) {
+        match key.code {
+            KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.start_battle(now),
+            KeyCode::Char('n' | 'N' | 'q' | 'Q') | KeyCode::Esc => {
+                self.holds.clear();
+                self.mode = Mode::Active;
+            }
+            _ => {}
+        }
+    }
+
+    fn key_battle(&mut self, key: KeyEvent, now: u64) {
+        let finished = self.battle.as_ref().is_some_and(Battle::finished);
+        if finished {
+            if matches!(
+                key.code,
+                KeyCode::Enter
+                    | KeyCode::Esc
+                    | KeyCode::Char(' ')
+                    | KeyCode::Char('b' | 'B' | 'd' | 'D')
+            ) {
+                self.leave_battle();
+            }
+        } else if key.code == KeyCode::Esc {
+            self.flee_battle(now);
+        }
+    }
+
+    fn leave_battle(&mut self) {
+        self.battle = None;
+        self.battle_loot.clear();
+        self.battle_rewarded = false;
+        self.holds.clear();
+        self.mode = Mode::Active;
+    }
+
+    fn flee_battle(&mut self, now: u64) {
+        self.battle = None;
+        self.battle_loot.clear();
+        self.battle_rewarded = false;
+        self.holds.clear();
+        self.mode = Mode::Active;
+        self.log(format!("{} fled the Delve.", self.game.name));
+        self.autosave = 0.0;
+        self.save_now(now);
+    }
+
+    fn open_depot(&mut self) {
+        self.holds.clear();
+        self.depot_held = None;
+        self.depot_message.clear();
+        self.depot_cursor = self
+            .game
+            .depot()
+            .items()
+            .next()
+            .map(|(slot, _)| slot)
+            .unwrap_or(0);
+        self.mode = Mode::Depot;
+    }
+
+    fn key_depot(&mut self, key: KeyEvent, now: u64) {
+        let col = (self.depot_cursor % DEPOT_COLS) as i32;
+        let row = (self.depot_cursor / DEPOT_COLS) as i32;
+        match key.code {
+            KeyCode::Left | KeyCode::Char('a' | 'A') => {
+                let next = (col - 1).max(0) as usize;
+                self.depot_cursor = row as usize * DEPOT_COLS + next;
+            }
+            KeyCode::Right | KeyCode::Char('d' | 'D') => {
+                let next = (col + 1).min(DEPOT_COLS as i32 - 1) as usize;
+                self.depot_cursor = row as usize * DEPOT_COLS + next;
+            }
+            KeyCode::Up | KeyCode::Char('w' | 'W') => {
+                let next = (row - 1).max(0) as usize;
+                self.depot_cursor = next * DEPOT_COLS + col as usize;
+            }
+            KeyCode::Down | KeyCode::Char('s' | 'S') => {
+                let next = (row + 1).min(DEPOT_ROWS as i32 - 1) as usize;
+                self.depot_cursor = next * DEPOT_COLS + col as usize;
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(source) = self.depot_held.take() {
+                    if source != self.depot_cursor {
+                        self.game.depot_mut().swap(source, self.depot_cursor);
+                        self.depot_message =
+                            format!("Moved item to cubby {}.", self.depot_cursor + 1);
+                        self.autosave = 0.0;
+                        self.save_now(now);
+                    } else {
+                        self.depot_message = "Put the item back.".to_string();
+                    }
+                } else if self.game.depot().get(self.depot_cursor).is_some() {
+                    self.depot_held = Some(self.depot_cursor);
+                    self.depot_message =
+                        "Picked up. Move and press Enter to place or swap.".to_string();
+                } else {
+                    self.depot_message = "Empty cubby.".to_string();
+                }
+            }
+            KeyCode::Char('x' | 'X') | KeyCode::Delete | KeyCode::Backspace => {
+                if self.game.depot_mut().remove(self.depot_cursor).is_some() {
+                    if self.depot_held == Some(self.depot_cursor) {
+                        self.depot_held = None;
+                    }
+                    self.depot_message = "Discarded item.".to_string();
+                    self.autosave = 0.0;
+                    self.save_now(now);
+                } else {
+                    self.depot_message = "Nothing to discard.".to_string();
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('b' | 'B') => {
+                if self.depot_held.take().is_some() {
+                    self.depot_message = "Put the item back.".to_string();
+                } else {
+                    self.holds.clear();
+                    self.mode = Mode::Active;
+                }
+            }
             _ => {}
         }
     }
@@ -410,6 +791,8 @@ impl App {
         match self.game.can_play() {
             Ok(()) => {
                 self.mini = Some(MiniGame::new());
+                self.holds.clear();
+                self.mini_step_timer = 0.0;
                 self.mode = Mode::MiniGame;
             }
             Err(reason) => self.log(reason),
@@ -440,17 +823,19 @@ impl App {
         }
     }
 
-    fn key_mini(&mut self, key: KeyEvent, now: u64) {
+    fn key_mini(&mut self, key: KeyEvent, fresh_press: bool, now: u64) {
         match key.code {
-            KeyCode::Left | KeyCode::Char('a' | 'A') => {
+            KeyCode::Left | KeyCode::Char('a' | 'A') if fresh_press => {
                 if let Some(mini) = self.mini.as_mut() {
                     mini.move_left();
                 }
+                self.mini_step_timer = MINI_HOLD_STEP;
             }
-            KeyCode::Right | KeyCode::Char('d' | 'D') => {
+            KeyCode::Right | KeyCode::Char('d' | 'D') if fresh_press => {
                 if let Some(mini) = self.mini.as_mut() {
                     mini.move_right();
                 }
+                self.mini_step_timer = MINI_HOLD_STEP;
             }
             KeyCode::Esc => self.abort_mini(now),
             _ => {}
@@ -519,6 +904,12 @@ impl App {
         self.name_generation = generation.max(1);
         self.name_input.clear();
         self.mini = None;
+        self.battle = None;
+        self.battle_loot.clear();
+        self.battle_rewarded = false;
+        self.depot_held = None;
+        self.depot_message.clear();
+        self.holds.clear();
         self.effect = None;
         self.night = 0.0;
     }
@@ -536,6 +927,12 @@ impl App {
         self.game = Game::new(name, generation, seed);
         self.has_game = true;
         self.mini = None;
+        self.battle = None;
+        self.battle_loot.clear();
+        self.battle_rewarded = false;
+        self.depot_held = None;
+        self.depot_message.clear();
+        self.holds.clear();
         self.mode = Mode::Active;
         self.autosave = 0.0;
         self.effect = None;
@@ -544,8 +941,9 @@ impl App {
         self.recovery_backup = None;
         self.recovery_message.clear();
         self.messages.clear();
+        let trait_name = self.game.character().trait_kind.description();
         self.log(format!(
-            "A new egg appeared! Keep {name} warm for a minute."
+            "A new egg appeared! {trait_name}. Keep {name} warm for a minute."
         ));
         self.save_now(now);
     }
@@ -562,6 +960,12 @@ impl App {
         self.game = game;
         self.has_game = true;
         self.mini = None;
+        self.battle = None;
+        self.battle_loot.clear();
+        self.battle_rewarded = false;
+        self.depot_held = None;
+        self.depot_message.clear();
+        self.holds.clear();
         self.autosave = 0.0;
         self.effect = None;
         self.night = self.night_target();

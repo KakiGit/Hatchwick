@@ -6,7 +6,7 @@
   <img src="assets/hatchwick.gif" alt="Hatchwick demo: Mochi hatches and grows from Egg through Baby, Child, Teen, the three adult forms Spark, Dewdrop, and Pebble, and Elder, plays Catch the Stars, and sleeps under the stars in the terminal." width="1000">
 </p>
 
-A cozy pixel-art companion that lives in your terminal. A pastel meadow, six animated life stages, three adult forms, a catching mini-game, generations, offline progression, and crash-safe saves — with a name built to grow into roguelike delves, gear, decor, and a hold of your own.
+A cozy pixel-art companion that lives in your terminal — with a survivor-style Delve battle mode, procedurally generated gear and decor, a Backpack Battles-style Depot, random hatch characters, smooth multi-biome maps, six animated life stages, three adult forms, a catching mini-game, generations, offline progression, and crash-safe saves.
 
 Written in Rust with original pixel art and **one direct dependency** (`crossterm`).
 
@@ -26,9 +26,11 @@ The whole main screen is a pixel-art scene rendered with RGB half-block cells: o
 - **Hatch:** life stages, egg hatching, generations, the start of a run.
 - **Wick:** the cozy home/base — the **Wick** — with nooks, decor, and depots.
 - **Kit:** gear, loadouts, and collected trinkets.
-- Planned modes: **Hearth** (the current care/raising game), **Delve** (roguelike battles and expeditions), and **Wick** (home, decor, storage, collections).
-
-Only the Hearth care game and the Catch the Stars mini-game are implemented so far; Delve, generated gear/decor, and depot systems are the planned direction for the Hatchwick identity.
+- **Hearth:** the care/raising game (Egg to Elder, needs, care actions, mini-game).
+- **Delve:** a 45-second survivor-style battle mode — move with WASD/arrows while depot weapons auto-fire at waves of enemies, collect hearts, survive the Golem elite, and win generated loot.
+- **Wick / Depot:** arrange procedurally generated weapons and decor in a 4x3 cubby grid; adjacent items share aura bonuses that improve each other's stats. Rearrange before a Delve to change your combat power.
+- **Random hatch characters:** each new egg rolls a character palette, a trait (Brave, Sturdy, Swift, Clever), and base combat stats. Traits and the starter kit are shown in the Depot and new-egg message.
+- **Smooth biomes:** battle maps are generated from jittered biome regions across 8 biomes (Meadow, Forest, Beach, Desert, Snowfield, Autumn, Swamp, Crystal) blended with inverse-distance weights and domain warping, so crossing into an adjacent biome fades through a soft gradient instead of hard tiles.
 
 ## Run
 
@@ -57,19 +59,26 @@ Tested on Linux in tmux at 50x13, 80x24, and 120x40 (sprites double in scale on 
 | `1` | Meal: restores satiety, adds a little weight |
 | `2` | Treat: boosts happiness, costs a little health and weight |
 | `3` | Play: start the catching mini-game (Child or older) |
+| `B` | Delve: ask to enter the survivor-style battle mode, then confirm with `Y` / `Enter` |
 | `4` | Clean: restores hygiene |
 | `5` | Sleep / wake: energy recovers while asleep and the scene turns to night |
 | `6` | Medicine: treats illness; serious illness needs two doses |
 | `7` | Train: raises discipline (Child or older) |
 | `8` | Pet: raises bond and a little happiness |
+| `D` / `I` | Depot: open the 4x3 gear grid and inspect/arrange items |
+| `W` / `A` / `S` / `D` or arrows | Delve: move your companion; Depot: move the cubby cursor |
+| `Enter` / `Space` | Delve: start from confirm / return from results; Depot: pick up, place, or swap an item |
 | `H` / `?` | Help |
 | `S` | Save now |
 | `Q` | Quit confirmation (`Y` saves and quits, `N` goes back) |
 | `Ctrl-C` | Same as quit confirmation |
-| `A` / `D` or arrows | Move the basket in the mini-game |
-| `Esc` | Abort the mini-game, close help, or cancel a prompt |
+| `A` / `D` or arrows | Move the basket in the mini-game (tap, or hold for continuous steering) |
+| `X` / `Delete` | Depot: discard the selected item |
+| `Esc` | Abort the mini-game, flee a Delve, leave the Depot, close help, or cancel a prompt |
 
-All actions explain themselves in the bottom hint line if your pet cannot do it. In a confirmation prompt, `Y` / `Enter` save and quit, `N` / `Q` / `Esc` go back, and `Ctrl-C` confirms. Set `HATCHWICK_REDUCED_MOTION=1` to calm the ambient animations.
+All actions explain themselves in the bottom hint line if your pet cannot do it. In a quit or Delve confirmation prompt, `Y` / `Enter` confirms and `N` / `Q` / `Esc` goes back; `Ctrl-C` opens the quit confirmation. Set `HATCHWICK_REDUCED_MOTION=1` to calm ambient animations.
+
+Held movement now supports continuous steering: modern terminals using the Kitty keyboard protocol receive real key-up events, while legacy terminals fall back to auto-repeat timing so a tap moves one step and holding repeats smoothly. In the Delve results screen, `Enter` or `Esc` returns to Hatchwick with any loot already stored in your Depot.
 
 ## How the pet works
 
@@ -84,6 +93,25 @@ All actions explain themselves in the bottom hint line if your pet cannot do it.
 - **Time away:** needs decay at half speed for up to eight hours, then pause. Age always advances, so the clock cannot be exploited by waiting. Neglect cannot kill while you are away; old age still can. A large gap such as laptop suspend uses the same policy and shows a "Welcome back" summary.
 
 Core balance constants live in [`src/game/balance.rs`](src/game/balance.rs); mini-game constants live next to the game in [`src/game/minigame.rs`](src/game/minigame.rs).
+
+## Delve battle
+
+Press `B` in Hearth mode and confirm to enter the Delve. The battle is a top-down survivor-style run:
+
+- Your character moves with `WASD` or arrow keys; weapons placed in the Depot auto-attack nearby enemies.
+- Waves spawn faster over 45 seconds: Slimes, Bats, Beetles, Wisps, and an elite Golem around 32 seconds.
+- Defeating enemies drops healing hearts and counts kills; crits and melee swings show pixel particles.
+- Survive 45 seconds for **Victory** and two generated loot items; a heroic defeat can still drop one item after 5+ kills.
+- The arena is a larger procedural world with a camera that follows you across smoothly blended biomes. The HUD shows the current biome.
+- Battle rewards are added to the Depot in the first empty cubbies (12 slots total). Use `D` to arrange or `X` to discard items when full.
+
+## Depot, gear, and characters
+
+- **Generated gear:** every weapon and decor has a seed-derived name, rarity, 5x5 pixel appearance (shape, pattern, and 3-color palette), stats (`ATK`, `DEF`, `HP`, `SPD`, `CRIT`, `HASTE`), and an adjacency aura.
+- **Weapons** auto-fire in the Delve: blades/axes/spears swing in melee; bows/wands/staves fire projectiles. Weapon rate, damage, and crit scale with stats.
+- **Decor** provides support stats and auras. Auras boost adjacent items only when the target type matches (all adjacent, adjacent weapons, or adjacent decor), Backpack Battles-style.
+- **Arrange:** open `D`, move the cursor, `Enter` to pick up, move again, `Enter` to place or swap. The detail panel shows base, bonus, and effective stats for the selected cubby. Swaps save immediately.
+- **Hatch characters:** each new generation rolls a palette, trait, and base stats from its seed; adult forms keep their distinct art while inheriting the character tint.
 
 ## Saves
 
@@ -113,12 +141,18 @@ src/lib.rs               library surface used by the binary
 src/clock.rs             monotonic/wall clock handling and suspend detection
 src/rng.rs               small seeded xorshift PRNG
 src/app.rs               screens, input handling, autosave, recovery flow, animation state
-src/game/mod.rs          pure pet rules, needs, stages, actions, events
+src/game/mod.rs          pure pet rules, needs, stages, actions, events, battle rewards
 src/game/balance.rs      core balance constants in one place
 src/game/minigame.rs     pure mini-game state, basket glide, and scoring
+src/game/items.rs        generated items, appearance/stats, depot adjacency, characters
+src/game/biome.rs        deterministic multi-biome map with smooth transitions
+src/game/battle.rs       pure survivor-style Delve simulation
 src/store.rs             save codec, checksums, atomic writes, backup, legacy-save support
 src/terminal.rs          raw mode, alternate screen, RGB diff renderer, panic safety
 src/ui/mod.rs            symbol top/bottom bars and screen composition
+src/ui/depot.rs          cubby grid, item detail panel, procedural item icons
+src/ui/battle.rs         Delve camera, pixel entities, HUD, particles, results
+src/ui/item_art.rs       shared procedural item icon masks and palette
 src/ui/pixel.rs          RGB pixel canvas and half-block blitter
 src/ui/sprites.rs        original pixel palettes and sprite maps
 src/ui/scene.rs          animated day/night meadow, pet rendering, particles, mini-game scene
@@ -152,7 +186,7 @@ python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
 
-There are 93 tests (89 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and basket sliding, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, and rendering at the minimum terminal size.
+There are 114 tests (110 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, generated item appearance/stats/synergies, depot arrangement and persistence, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
 
 ## Support
 

@@ -4,7 +4,10 @@ use std::sync::Once;
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{self, Event as TerminalEvent, KeyEvent, KeyEventKind};
+use crossterm::event::{
+    self, Event as TerminalEvent, KeyEvent, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::queue;
 use crossterm::style::{
@@ -24,6 +27,7 @@ pub struct Terminal {
     previous: Canvas,
     width: u16,
     height: u16,
+    enhanced: bool,
 }
 
 impl Terminal {
@@ -40,11 +44,25 @@ impl Terminal {
             let _ = terminal::disable_raw_mode();
             return Err(error);
         }
+        let mut enhanced = terminal::supports_keyboard_enhancement().unwrap_or(false);
+        if enhanced
+            && execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                )
+            )
+            .is_err()
+        {
+            enhanced = false;
+        }
         Ok(Self {
             stdout,
             previous: Canvas::new(0, 0).without_color(),
             width: 0,
             height: 0,
+            enhanced,
         })
     }
 
@@ -64,6 +82,7 @@ impl Terminal {
             previous,
             width: _,
             height: _,
+            enhanced: _,
         } = self;
         let old_cells = previous.cells();
         let new_cells = frame.cells();
@@ -97,6 +116,11 @@ impl Terminal {
         Ok(())
     }
 
+    /// True when the terminal accepted the Kitty keyboard enhancement protocol.
+    pub fn keyboard_enhanced(&self) -> bool {
+        self.enhanced
+    }
+
     /// Wait up to `timeout` for one key press. Resize and release events return
     /// `None`, which simply asks the main loop to tick and redraw.
     pub fn read_key(&self, timeout: Duration) -> io::Result<Option<KeyEvent>> {
@@ -104,7 +128,7 @@ impl Terminal {
             return Ok(None);
         }
         match event::read()? {
-            TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => Ok(Some(key)),
+            TerminalEvent::Key(key) => Ok(Some(key)),
             _ => Ok(None),
         }
     }
@@ -112,6 +136,9 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if self.enhanced {
+            let _ = queue!(self.stdout, PopKeyboardEnhancementFlags);
+        }
         let _ = queue!(
             self.stdout,
             ResetColor,

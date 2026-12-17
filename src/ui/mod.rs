@@ -1,4 +1,7 @@
+mod battle;
 mod canvas;
+mod depot;
+mod item_art;
 mod pixel;
 mod scene;
 mod sprites;
@@ -65,7 +68,10 @@ const HELP_ROWS: &[(&str, bool)] = &[
         false,
     ),
     (" [8] Pet        raises bond and a little happiness", false),
-    ("", false),
+    (
+        " [B] Battle     survivor-style Delve   [D] Depot  arrange gear",
+        false,
+    ),
     ("LIFE", true),
     (
         " Egg 1m > Baby 10m > Child 1h > Teen 4h > Adult 24h > Elder 48h",
@@ -87,7 +93,6 @@ const HELP_ROWS: &[(&str, bool)] = &[
         " Neglect cannot kill while away, but old age can still arrive.",
         false,
     ),
-    ("", false),
     ("SAVES", true),
     (
         " Actions save automatically. [S] saves now. [Q] quits.",
@@ -99,13 +104,13 @@ const COMPACT_HELP_ROWS: &[(&str, bool)] = &[
     ("CARE", true),
     (" 1 Meal  2 Treat  3 Play  4 Clean", false),
     (" 5 Sleep  6 Medicine  7 Train  8 Pet", false),
-    (" Child+ for Play/Train. Sleep restores energy.", false),
+    (" [B] Battle  [D] Depot  [H] Help", false),
     ("LIFE", true),
     (" Egg>Baby>Child>Teen>Adult>Elder (48h)", false),
     (" Neglect causes illness and care mistakes.", false),
     (" Adult forms: Spark, Dewdrop or Pebble.", false),
     ("SAVES", true),
-    (" Autosave on actions; [S] saves, [Q] quits.", false),
+    (" Autosave; [S] saves, [Q] quits.", false),
 ];
 
 const ACTIONS: [(&str, &str, &str, C); 8] = [
@@ -139,6 +144,12 @@ pub fn render(app: &App, width: u16, height: u16) -> Canvas {
             draw_confirm(&mut canvas, app);
         }
         Mode::MiniGame => draw_mini(&mut canvas, app, color),
+        Mode::ConfirmBattle => {
+            draw_main(&mut canvas, app, color);
+            draw_battle_confirm(&mut canvas);
+        }
+        Mode::Depot => depot::draw_depot(&mut canvas, app),
+        Mode::Battle => battle::draw_battle(&mut canvas, app, color),
         Mode::Recover => draw_recover(&mut canvas, app),
         Mode::Dead => draw_dead(&mut canvas, app, color),
     }
@@ -169,6 +180,7 @@ fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool) {
         Mode::Dead => draw_dead(canvas, app, color),
         Mode::Recover => draw_recover(canvas, app),
         Mode::Help => draw_help(canvas),
+        Mode::ConfirmBattle => draw_main(canvas, app, color),
         _ => draw_main(canvas, app, color),
     }
 }
@@ -399,7 +411,12 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool) {
             .back()
             .map(String::as_str)
             .unwrap_or_else(|| context_hint(game));
-        draw_hint_bar(canvas, y, "[H] Help  [S] Save  [Q] Quit", message);
+        draw_hint_bar(
+            canvas,
+            y,
+            "[H] Help [B] Battle [D] Depot [S] Save [Q] Quit",
+            message,
+        );
     }
 }
 
@@ -1068,6 +1085,42 @@ fn clipped(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars - 3).collect();
     let _ = write!(out, "...");
     out
+}
+
+fn draw_battle_confirm(canvas: &mut Canvas) {
+    let (w, h) = (canvas.width(), canvas.height());
+    let box_width = 54.min(w - 4);
+    let box_height = 7;
+    let x = (w - box_width) / 2;
+    let y = (h - box_height) / 2;
+    draw_panel(canvas, x, y, box_width, box_height, PAPER, EDGE);
+    canvas.center_on(
+        x + 1,
+        box_width - 2,
+        y + 1,
+        "Enter the Delve?",
+        rgb(0xC85C7A),
+        PAPER,
+        true,
+    );
+    canvas.center_on(
+        x + 1,
+        box_width - 2,
+        y + 2,
+        "Waves await. Bring your depot gear.",
+        INK,
+        PAPER,
+        false,
+    );
+    canvas.center_on(
+        x + 1,
+        box_width - 2,
+        y + 4,
+        "[Y] Start battle      [N] Back",
+        INK,
+        PAPER,
+        true,
+    );
 }
 
 fn draw_confirm(canvas: &mut Canvas, app: &App) {

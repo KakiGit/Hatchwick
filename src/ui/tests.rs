@@ -7,6 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
 use crate::app::App;
+use crate::game::battle::BATTLE_DURATION;
+use crate::game::items::DEPOT_SLOTS;
 use crate::game::{DeathCause, Game, Species, Stage};
 use crate::store::Store;
 
@@ -328,4 +330,71 @@ fn tiny_terminals_get_a_resize_message_instead_of_broken_layout() {
     assert!(text.contains("Terminal too small"));
     assert!(text.contains("Need at least 50 x 13 cells."));
     assert!(!text.contains("Satiety"));
+}
+
+#[test]
+fn depot_and_battle_screens_render_at_all_sizes() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+
+    press(&mut app, KeyCode::Char('d'), 100);
+    assert_eq!(app.mode(), Mode::Depot);
+    let item_name = app
+        .game()
+        .depot()
+        .items()
+        .next()
+        .map(|(_, item)| item.name.clone())
+        .expect("starter item");
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+    assert!(text.contains("DEPOT"));
+    assert!(text.contains(&item_name));
+    assert!(text.contains("Aura:"));
+    assert!(text.contains("WASD / Arrows move"));
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("DEPOT"));
+    assert!(!compact.contains("Terminal too small"));
+    press(&mut app, KeyCode::Esc, 100);
+
+    press(&mut app, KeyCode::Char('b'), 100);
+    assert_eq!(app.mode(), Mode::ConfirmBattle);
+    let confirm = screen_text(&render(&app, 80, 24));
+    assert!(confirm.contains("Enter the Delve?"));
+    assert!(confirm.contains("[Y] Start battle"));
+    press(&mut app, KeyCode::Char('y'), 100);
+    assert_eq!(app.mode(), Mode::Battle);
+
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+    assert!(text.contains("DELVE"));
+    assert!(text.contains("ATK"));
+    let pixel_cells = canvas
+        .cells()
+        .iter()
+        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
+        .count();
+    assert!(pixel_cells > 1_200, "expected a pixel battle map");
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("DELVE"));
+    assert!(!compact.contains("Terminal too small"));
+
+    // Finishing a run shows the result panel with generated loot.
+    {
+        let battle = app.battle.as_mut().expect("battle");
+        battle.enemies.clear();
+        battle.time = BATTLE_DURATION - 0.05;
+    }
+    app.tick(0.1, 100);
+    assert_eq!(app.battle_loot.len(), 2);
+    let loot_name = app.battle_loot[0].name.clone();
+    let result = screen_text(&render(&app, 80, 24));
+    assert!(result.contains("DELVE VICTORY!"));
+    assert!(result.contains("Found in the Delve:"));
+    assert!(result.contains(&loot_name));
+    let result_compact = screen_text(&render(&app, 50, 13));
+    assert!(result_compact.contains("DELVE VICTORY!"));
+    assert!(!result_compact.contains("Terminal too small"));
+    assert_eq!(app.game().depot().item_count(), 4);
+    assert!(app.game().depot().item_count() <= DEPOT_SLOTS);
 }

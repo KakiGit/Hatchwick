@@ -6,7 +6,8 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::game::{
-    CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, Stage,
+    CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, Character, DeathCause, Depot, Game,
+    Species, Stage,
 };
 use crate::rng::Rng;
 
@@ -185,6 +186,8 @@ fn encode(game: &Game, saved_at: u64) -> String {
     add(&mut body, "cd_train", float(game.cooldowns[CD_TRAIN]));
     add(&mut body, "cd_pet", float(game.cooldowns[CD_PET]));
     add(&mut body, "rng_state", game.rng.state);
+    add(&mut body, "hatch_seed", game.hatch_seed);
+    add(&mut body, "depot", game.depot.encode());
 
     let sum = checksum(body.as_bytes());
     format!("{MAGIC} {VERSION} {sum:016x}\n{body}")
@@ -268,6 +271,17 @@ fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
     cooldowns[CD_TRAIN] = parse_f64(get!("cd_train"), "cd_train")?;
     cooldowns[CD_PET] = parse_f64(get!("cd_pet"), "cd_pet")?;
 
+    let rng_state = parse_u64(get!("rng_state"), "rng_state")?;
+    let hatch_seed = match fields.get("hatch_seed") {
+        Some(text) => parse_u64(text, "hatch_seed")?,
+        None => rng_state.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4857_4943_4B57_0001,
+    };
+    let character = Character::generate(hatch_seed);
+    let depot = match fields.get("depot") {
+        Some(text) => Depot::decode(text)?,
+        None => Depot::starter(hatch_seed),
+    };
+
     let mut game = Game {
         name,
         stage,
@@ -290,7 +304,10 @@ fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
         alive,
         death,
         cooldowns,
-        rng: Rng::from_state(parse_u64(get!("rng_state"), "rng_state")?),
+        rng: Rng::from_state(rng_state),
+        hatch_seed,
+        character,
+        depot,
     };
     game.sanitize();
     Ok(Saved {

@@ -10,9 +10,9 @@ use crate::rng::Rng;
 pub const DEPOT_COLS: usize = 4;
 pub const DEPOT_ROWS: usize = 3;
 pub const DEPOT_SLOTS: usize = DEPOT_COLS * DEPOT_ROWS;
-pub const ITEM_PALETTE_LEN: usize = 10;
-pub const WEAPON_SHAPES: u8 = 6;
-pub const DECOR_SHAPES: u8 = 6;
+pub const ITEM_PALETTE_LEN: usize = 16;
+pub const WEAPON_SHAPES: u8 = 8;
+pub const DECOR_SHAPES: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
@@ -214,6 +214,15 @@ impl Synergy {
             self.target.label()
         )
     }
+
+    pub fn short_describe(self) -> String {
+        let target = match self.target {
+            SynergyTarget::All => "all",
+            SynergyTarget::Weapons => "weapons",
+            SynergyTarget::Decors => "decor",
+        };
+        format!("+{} {} {}", self.amount, self.stat.label(), target)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +270,7 @@ impl Item {
         }
         let appearance = Appearance {
             shape: rng.range(u64::from(shape_count)) as u8,
-            pattern: rng.range(4) as u8,
+            pattern: rng.range(8) as u8,
             primary,
             secondary,
             accent,

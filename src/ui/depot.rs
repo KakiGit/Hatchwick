@@ -130,6 +130,10 @@ fn draw_grid(
             canvas.fill_rect(x, y, slot_w, slot_h, ' ', INK, bg);
             if let Some(item) = depot.get(slot) {
                 draw_slot_item(canvas, x, y, slot_w, slot_h, item, bg_rgb, color);
+                let (glyph, ink) = rarity_badge(item.rarity);
+                if !glyph.is_empty() {
+                    canvas.text_on(x + slot_w - 1, y, glyph, ink, bg, true);
+                }
             }
             if cursor == slot {
                 // Corner markers make the selected cubby clear even when the
@@ -162,14 +166,11 @@ fn draw_slot_item(
         canvas.text_on(cx, cy, glyph, BAR_INK, to_color(bg_rgb), true);
         return;
     }
-    let scale = if slot_w >= 10 && slot_h >= 5 { 2 } else { 1 };
-    let icon_span = 5 * scale;
-    let left = (slot_w - icon_span) / 2;
-    let top = ((slot_h * 2) - icon_span) / 2;
-    let cx = left + 2 * scale;
-    let cy = top + 2 * scale;
+    let target = if slot_w >= 9 && slot_h * 2 >= 9 { 9 } else { 5 };
+    let left = (slot_w - target) / 2;
+    let top = ((slot_h * 2) - target) / 2;
     let mut pixels = PixelCanvas::new(slot_w, slot_h * 2, bg_rgb);
-    item_art::draw_icon(&mut pixels, &item.appearance, item.kind, cx, cy, scale);
+    item_art::draw_icon_at(&mut pixels, &item.appearance, item.kind, left, top, target);
     pixels.blit(canvas, x, y);
 }
 
@@ -189,7 +190,27 @@ fn draw_details(
     let inner_x = x + 2;
     let inner_w = (width - 4).max(1) as usize;
     let bottom = y + height - 1;
-    let mut row = y + 1;
+
+    let preview_size = if compact { 7 } else { 9 };
+    let preview_rows = (preview_size + 1) / 2;
+    let preview_ready = y + 1 + preview_rows < bottom;
+    if preview_ready {
+        draw_preview(
+            canvas,
+            app,
+            inner_x,
+            y + 1,
+            inner_w,
+            preview_rows,
+            preview_size,
+        );
+    }
+    let mut row = y + 1 + if preview_ready { preview_rows } else { 0 };
+
+    if compact {
+        draw_compact_details(canvas, app, &mut row, bottom, inner_x, inner_w);
+        return;
+    }
 
     if let Some(source) = app.depot_held {
         push_lines(
@@ -277,6 +298,125 @@ fn draw_details(
     }
 }
 
+fn draw_preview(
+    canvas: &mut Canvas,
+    app: &App,
+    x: i32,
+    y: i32,
+    inner_w: usize,
+    rows: i32,
+    icon_size: i32,
+) {
+    let box_w = (inner_w as i32).max(icon_size + 2).min(15);
+    let bx = x + (inner_w as i32 - box_w).max(0) / 2;
+    let bg_rgb = Rgb::hex(0xEFE4FA);
+    let bg = to_color(bg_rgb);
+    canvas.fill_rect(bx, y, box_w, rows, ' ', INK, bg);
+    let Some(item) = app.game().depot().get(app.depot_cursor) else {
+        canvas.text_on(bx + box_w / 2, y + rows / 2, "·", INK, bg, true);
+        return;
+    };
+    if !colors_enabled() {
+        let glyph = match item.kind {
+            ItemKind::Weapon => "W",
+            ItemKind::Decor => "D",
+        };
+        canvas.text_on(bx + box_w / 2, y + rows / 2, glyph, INK, bg, true);
+        return;
+    }
+    let mut pixels = PixelCanvas::new(box_w, rows * 2, bg_rgb);
+    let left = (box_w - icon_size) / 2;
+    let top = (rows * 2 - icon_size) / 2;
+    item_art::draw_icon_at(
+        &mut pixels,
+        &item.appearance,
+        item.kind,
+        left,
+        top,
+        icon_size,
+    );
+    pixels.blit(canvas, bx, y);
+    let (glyph, ink) = rarity_badge(item.rarity);
+    if !glyph.is_empty() {
+        canvas.text_on(bx + box_w - 1, y, glyph, ink, bg, true);
+    }
+}
+
+fn draw_compact_details(
+    canvas: &mut Canvas,
+    app: &App,
+    row: &mut i32,
+    bottom: i32,
+    x: i32,
+    width: usize,
+) {
+    if let Some(item) = app.game().depot().get(app.depot_cursor) {
+        let effective = app.game().depot().effective(app.depot_cursor);
+        push_lines(canvas, row, bottom, x, width, &item.name, true, INK);
+        push_lines(
+            canvas,
+            row,
+            bottom,
+            x,
+            width,
+            &format!(
+                "{} {} #{}",
+                item.rarity.label(),
+                item.kind.label(),
+                app.depot_cursor + 1
+            ),
+            false,
+            rarity_ink(item.rarity),
+        );
+        if let Some(effective) = effective {
+            push_lines(
+                canvas,
+                row,
+                bottom,
+                x,
+                width,
+                &stats_line(&effective.effective, item.kind, false),
+                false,
+                INK,
+            );
+        }
+        push_lines(
+            canvas,
+            row,
+            bottom,
+            x,
+            width,
+            &format!("Aura {}", item.synergy.short_describe()),
+            false,
+            INK,
+        );
+    } else {
+        push_lines(canvas, row, bottom, x, width, "Empty cubby.", true, INK);
+        push_lines(
+            canvas,
+            row,
+            bottom,
+            x,
+            width,
+            "Adjacency shares aura bonuses.",
+            false,
+            INK,
+        );
+    }
+    if let Some(source) = app.depot_held {
+        push_lines(
+            canvas,
+            row,
+            bottom,
+            x,
+            width,
+            &format!("Holding #{}", source + 1),
+            false,
+            rgb_pink(),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_lines(
     canvas: &mut Canvas,
@@ -307,9 +447,9 @@ fn draw_item_stats(
     effective: &EffectiveItem,
     compact: bool,
 ) {
-    let base = stats_line(&effective.base, effective.item.kind);
-    let bonus = stats_line(&effective.bonus, effective.item.kind);
-    let total = stats_line(&effective.effective, effective.item.kind);
+    let base = stats_line(&effective.base, effective.item.kind, true);
+    let bonus = stats_line(&effective.bonus, effective.item.kind, true);
+    let total = stats_line(&effective.effective, effective.item.kind, true);
     let mut lines = Vec::new();
     if compact {
         lines.push(format!("Now: {total}"));
@@ -334,7 +474,7 @@ fn draw_item_stats(
     }
 }
 
-fn stats_line(stats: &Stats, kind: ItemKind) -> String {
+fn stats_line(stats: &Stats, kind: ItemKind, signed: bool) -> String {
     let mut parts = Vec::new();
     for (value, label) in [
         (stats.attack, "ATK"),
@@ -345,7 +485,11 @@ fn stats_line(stats: &Stats, kind: ItemKind) -> String {
         (stats.haste, "HASTE"),
     ] {
         if value != 0 {
-            parts.push(format!("{label} {value:+}"));
+            if signed {
+                parts.push(format!("{label} {value:+}"));
+            } else {
+                parts.push(format!("{label}{value:+}"));
+            }
         }
     }
     if kind == ItemKind::Weapon && stats == &Stats::default() {
@@ -355,6 +499,15 @@ fn stats_line(stats: &Stats, kind: ItemKind) -> String {
         "—".to_string()
     } else {
         parts.join(" ")
+    }
+}
+
+fn rarity_badge(rarity: Rarity) -> (&'static str, C) {
+    match rarity {
+        Rarity::Common => ("", INK),
+        Rarity::Rare => ("◆", rgb_blue()),
+        Rarity::Epic => ("★", rgb_purple()),
+        Rarity::Legendary => ("✦", rgb_gold()),
     }
 }
 

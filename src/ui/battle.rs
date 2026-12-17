@@ -5,6 +5,7 @@ use crate::game::battle::{
     Battle, BattleState, Enemy, EnemyKind, Particle, ParticleKind, Pickup, Projectile,
 };
 use crate::game::biome::BiomeMap;
+use crate::game::items::ItemKind;
 
 use super::item_art;
 use super::pixel::{PixelCanvas, Rgb, hash2};
@@ -163,6 +164,18 @@ fn draw_player(pixels: &mut PixelCanvas, battle: &Battle, cam_x: f64, cam_y: f64
             };
             pixels.set(left + col as i32, top + row as i32, color);
         }
+    }
+    let equipped: Vec<_> = battle
+        .weapons
+        .iter()
+        .filter(|weapon| weapon.slot != usize::MAX)
+        .collect();
+    for (index, weapon) in equipped.iter().enumerate() {
+        let angle = battle.time * 1.35
+            + index as f64 * std::f64::consts::TAU / equipped.len().max(1) as f64;
+        let wx = px + (angle.cos() * 9.0).round() as i32;
+        let wy = py + (angle.sin() * 7.0).round() as i32;
+        item_art::draw_icon_centered(pixels, &weapon.appearance, ItemKind::Weapon, wx, wy, 5, 1);
     }
     if battle.swing_timer > 0.0 {
         let fade = (battle.swing_timer / 0.16).clamp(0.0, 1.0);

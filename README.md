@@ -107,7 +107,13 @@ Press `B` in Hearth mode and confirm to enter the Delve. The battle is a top-dow
 
 ## Depot, gear, and characters
 
-- **Generated gear:** every weapon and decor has a seed-derived name, rarity, 5x5 pixel appearance (shape, pattern, and 3-color palette), stats (`ATK`, `DEF`, `HP`, `SPD`, `CRIT`, `HASTE`), and an adjacency aura.
+<p align="center">
+  <img src="assets/depot-items.png" alt="The Hatchwick Depot showing ten procedurally generated weapons and decor, each with a distinct pixel-art shape and palette, rarity markers, and a large preview of the selected item." width="800">
+</p>
+
+- **Generated gear:** every weapon and decor has a seed-derived name, rarity, 9x9 pixel appearance (one of 8 archetypes per kind, 8 color patterns, and a 3-color palette drawn from 16 colors, downsampled to 5x5 on compact 50x13 screens), stats (`ATK`, `DEF`, `HP`, `SPD`, `CRIT`, `HASTE`), and an adjacency aura.
+- **Visible everywhere:** item icons appear in Depot cubbies with rarity markers, a larger preview fills the top of the selected-item detail panel, and equipped weapons orbit your companion in the Delve.
+- **Rarity markers:** Rare shows `◆`, Epic `★`, and Legendary `✦` on the item icon; names and stats also reflect the roll.
 - **Weapons** auto-fire in the Delve: blades/axes/spears swing in melee; bows/wands/staves fire projectiles. Weapon rate, damage, and crit scale with stats.
 - **Decor** provides support stats and auras. Auras boost adjacent items only when the target type matches (all adjacent, adjacent weapons, or adjacent decor), Backpack Battles-style.
 - **Arrange:** open `D`, move the cursor, `Enter` to pick up, move again, `Enter` to place or swap. The detail panel shows base, bonus, and effective stats for the selected cubby. Swaps save immediately.
@@ -186,7 +192,7 @@ python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
 
-There are 114 tests (110 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, generated item appearance/stats/synergies, depot arrangement and persistence, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
+There are 116 tests (112 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, generated item appearance/stats/synergies, pixel-icon uniqueness and palette/pattern differentiation (70+/80 unique icons across random rolls), depot arrangement and persistence, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
 
 ## Support
 

@@ -1,0 +1,13 @@
+[package]
+name = "pocket-pet"
+version = "0.1.0"
+edition = "2024"
+description = "A complete virtual pet game for the terminal, with one dependency."
+license = "MIT"
+
+[dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
+
+[profile.release]
+lto = true
+strip = true

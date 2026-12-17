@@ -1,0 +1,250 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::*;
+use crate::app::App;
+use crate::game::{DeathCause, Game, Species, Stage};
+use crate::store::Store;
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_store() -> (TempDir, Store) {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("pocket-pet-ui-test-{}-{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let store = Store::new(dir.join("save.txt"));
+    (TempDir(dir), store)
+}
+
+fn press(app: &mut App, code: KeyCode, now: u64) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), now);
+}
+
+fn screen_text(canvas: &Canvas) -> String {
+    let mut out = String::new();
+    for y in 0..canvas.height() {
+        for x in 0..canvas.width() {
+            out.push(canvas.get(x, y).map_or(' ', |cell| cell.ch));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn child_game() -> Game {
+    let mut game = Game::new("Mochi", 1, 9);
+    game.stage = Stage::Child;
+    game.age = 1_800.0;
+    game.satiety = 60.0;
+    game.happiness = 70.0;
+    game.energy = 90.0;
+    game.hygiene = 80.0;
+    game.health = 100.0;
+    game.weight = 8.0;
+    game
+}
+
+fn loaded_app(store: &Store, game: &Game, now: u64) -> App {
+    store.save(game, now).expect("save");
+    App::new(store.clone(), now, 1)
+}
+
+#[test]
+fn name_screen_shows_the_prompt_and_default_generation() {
+    let (_dir, store) = temp_store();
+    let app = App::new(store, 100, 1);
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+
+    assert_eq!(canvas.cells().len(), 80 * 24);
+    assert!(text.contains("POCKET PET"));
+    assert!(text.contains("Name your pet (Enter for Mochi):"));
+    assert!(text.contains("Generation 1 - your first egg."));
+}
+
+#[test]
+fn main_screen_shows_pixel_scene_symbol_bars_and_controls() {
+    let (_dir, store) = temp_store();
+    let app = loaded_app(&store, &child_game(), 100);
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+
+    assert!(text.contains("✦ Mochi · Child"));
+    assert!(text.contains("● ● ● ○ ○ ○"));
+    assert!(text.contains("Gen 1"));
+    assert!(text.contains("1 ▲ Meal"));
+    assert!(text.contains("8 ♥ Pet"));
+    assert!(text.contains("[H] Help"));
+    assert!(text.contains("[Q] Quit"));
+    assert!(text.contains("Hi! I'm glad you're here!"));
+
+    // The main screen is a half-block pixel-art scene, not a numeric dashboard.
+    let pixel_cells = canvas
+        .cells()
+        .iter()
+        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
+        .count();
+    assert!(pixel_cells > 1_200, "expected a full pixel scene");
+    assert!(!text.contains("Satiety"));
+    assert!(!text.contains("Discipline"));
+    assert!(!text.contains("Weight"));
+    assert!(!text.contains("RECENT"));
+}
+
+#[test]
+fn night_scene_is_darker_than_day_scene() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    let day = render(&app, 80, 24);
+    app.night = 1.0;
+    let night = render(&app, 80, 24);
+    let brightness = |canvas: &Canvas| {
+        let mut total = 0.0_f64;
+        let mut count = 0.0_f64;
+        for cell in canvas.cells() {
+            if let crossterm::style::Color::Rgb { r, g, b } = cell.bg {
+                total += f64::from(r) + f64::from(g) + f64::from(b);
+                count += 1.0;
+            }
+        }
+        total / count.max(1.0)
+    };
+    assert!(brightness(&night) < brightness(&day));
+}
+
+#[test]
+fn help_screen_lists_care_life_and_saving_rules() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('h'), 100);
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+
+    assert!(text.contains("HOW TO PLAY"));
+    assert!(text.contains("CARE"));
+    assert!(text.contains("LIFE"));
+    assert!(text.contains("SAVES"));
+    assert!(text.contains("Press H, Esc or Enter to return."));
+}
+
+#[test]
+fn help_screen_fits_the_minimum_terminal() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('h'), 100);
+    let text = screen_text(&render(&app, MIN_WIDTH as u16, MIN_HEIGHT as u16));
+
+    assert!(text.contains("SAVES"));
+    assert!(text.contains("Press H, Esc or Enter to return."));
+    assert!(!text.contains("Terminal too small"));
+}
+
+#[test]
+fn confirm_dialog_draws_over_the_current_screen() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('q'), 100);
+    let text = screen_text(&render(&app, 80, 24));
+
+    assert!(text.contains("Quit Pocket Pet?"));
+    assert!(text.contains("Your progress will be saved."));
+    assert!(text.contains("[Y] Save and quit"));
+    assert!(text.contains("1 ▲ Meal"));
+}
+
+#[test]
+fn mini_game_screen_shows_pixel_field_hud_and_help() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('3'), 100);
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+
+    assert!(text.contains("CATCH THE STARS"));
+    assert!(text.contains("Score 0"));
+    assert!(text.contains("Time 18.0s"));
+    assert!(text.contains("A / D or arrow keys to move"));
+    assert!(text.contains("Fruit +2"));
+    assert!(text.contains("Star +4"));
+    assert!(text.contains("Rock -3"));
+    let pixel_cells = canvas
+        .cells()
+        .iter()
+        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
+        .count();
+    assert!(pixel_cells > 1_200, "expected a pixel mini-game scene");
+}
+
+#[test]
+fn dead_screen_shows_a_life_summary_and_next_generation() {
+    let (_dir, store) = temp_store();
+    let mut old = Game::new("Mochi", 3, 9);
+    old.stage = Stage::Elder;
+    old.species = Species::Spark;
+    old.age = 200_000.0;
+    old.alive = false;
+    old.death = Some(DeathCause::OldAge);
+    old.care_mistakes = 4;
+    let app = loaded_app(&store, &old, 100);
+    let text = screen_text(&render(&app, 80, 24));
+
+    assert!(text.contains("Remembering Mochi"));
+    assert!(text.contains("Cause: Old age"));
+    assert!(text.contains("Care mistakes: 4"));
+    assert!(text.contains("[N] Hatch generation 4"));
+}
+
+#[test]
+fn recover_screen_offers_a_backup_when_one_exists() {
+    let (_dir, store) = temp_store();
+    store.save(&Game::new("First", 1, 1), 10).expect("save");
+    store.save(&Game::new("Second", 2, 2), 20).expect("save");
+    fs::write(store.path(), "garbage").expect("corrupt main");
+
+    let app = App::new(store, 30, 1);
+    let text = screen_text(&render(&app, 80, 24));
+
+    assert!(text.contains("The save file could not be read."));
+    assert!(text.contains("A valid backup from the previous save is available."));
+    assert!(text.contains("[B] Restore backup"));
+    assert!(text.contains("[N] Start a new pet"));
+}
+
+#[test]
+fn recover_screen_without_backup_does_not_offer_restore() {
+    let (_dir, store) = temp_store();
+    fs::write(store.path(), "garbage").expect("corrupt main");
+
+    let app = App::new(store, 30, 1);
+    let text = screen_text(&render(&app, 80, 24));
+
+    assert!(text.contains("No valid backup is available."));
+    assert!(!text.contains("[B] Restore backup"));
+    assert!(text.contains("[N] Start a new pet"));
+}
+
+#[test]
+fn tiny_terminals_get_a_resize_message_instead_of_broken_layout() {
+    let (_dir, store) = temp_store();
+    let app = loaded_app(&store, &child_game(), 100);
+    let canvas = render(&app, 40, 10);
+    let text = screen_text(&canvas);
+
+    assert_eq!(canvas.cells().len(), 40 * 10);
+    assert!(text.contains("Terminal too small"));
+    assert!(text.contains("Need at least 76 x 23 cells."));
+    assert!(!text.contains("Satiety"));
+}

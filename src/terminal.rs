@@ -1,0 +1,143 @@
+use std::io::{self, Stdout, Write as _};
+use std::panic;
+use std::sync::Once;
+use std::time::Duration;
+
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{self, Event as TerminalEvent, KeyEvent, KeyEventKind};
+use crossterm::execute;
+use crossterm::queue;
+use crossterm::style::{
+    Attribute, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
+};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+
+use crate::app::App;
+use crate::ui::{self, Canvas};
+
+static PANIC_HOOK: Once = Once::new();
+
+/// Owns the full-screen terminal state. Dropping it always restores the cursor,
+/// screen, and input mode, including when an error unwinds the program.
+pub struct Terminal {
+    stdout: Stdout,
+    previous: Canvas,
+    width: u16,
+    height: u16,
+}
+
+impl Terminal {
+    pub fn enter() -> io::Result<Self> {
+        install_panic_hook();
+        terminal::enable_raw_mode().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("this game needs an interactive terminal ({error})"),
+            )
+        })?;
+        let mut stdout = io::stdout();
+        if let Err(error) = execute!(stdout, EnterAlternateScreen, Hide) {
+            let _ = terminal::disable_raw_mode();
+            return Err(error);
+        }
+        Ok(Self {
+            stdout,
+            previous: Canvas::new(0, 0).without_color(),
+            width: 0,
+            height: 0,
+        })
+    }
+
+    /// Draw only the cells that changed since the previous frame.
+    pub fn draw(&mut self, app: &App) -> io::Result<()> {
+        let (width, height) = terminal::size()?;
+        if (width, height) != (self.width, self.height) {
+            self.width = width;
+            self.height = height;
+            queue!(self.stdout, Clear(ClearType::All))?;
+            self.previous = Canvas::new(width, height).without_color();
+        }
+
+        let frame = ui::render(app, width, height);
+        let Self {
+            stdout,
+            previous,
+            width: _,
+            height: _,
+        } = self;
+        let old_cells = previous.cells();
+        let new_cells = frame.cells();
+        let row_len = usize::from(width);
+
+        for y in 0..height {
+            for x in 0..width {
+                let index = usize::from(y) * row_len + usize::from(x);
+                let cell = new_cells[index];
+                if cell == old_cells[index] {
+                    continue;
+                }
+                let attribute = if cell.bold {
+                    Attribute::Bold
+                } else {
+                    Attribute::NormalIntensity
+                };
+                queue!(
+                    stdout,
+                    MoveTo(x, y),
+                    SetForegroundColor(cell.fg),
+                    SetBackgroundColor(cell.bg),
+                    SetAttribute(attribute),
+                    Print(cell.ch)
+                )?;
+            }
+        }
+        queue!(stdout, ResetColor, SetAttribute(Attribute::Reset))?;
+        stdout.flush()?;
+        *previous = frame;
+        Ok(())
+    }
+
+    /// Wait up to `timeout` for one key press. Resize and release events return
+    /// `None`, which simply asks the main loop to tick and redraw.
+    pub fn read_key(&self, timeout: Duration) -> io::Result<Option<KeyEvent>> {
+        if !event::poll(timeout)? {
+            return Ok(None);
+        }
+        match event::read()? {
+            TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => Ok(Some(key)),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = queue!(
+            self.stdout,
+            ResetColor,
+            SetAttribute(Attribute::Reset),
+            Show,
+            LeaveAlternateScreen
+        );
+        let _ = self.stdout.flush();
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            let _ = terminal::disable_raw_mode();
+            let mut stdout = io::stdout();
+            let _ = execute!(
+                stdout,
+                ResetColor,
+                SetAttribute(Attribute::Reset),
+                Show,
+                LeaveAlternateScreen
+            );
+            previous(info);
+        }));
+    });
+}

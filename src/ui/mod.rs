@@ -13,8 +13,8 @@ use crossterm::style::Color as C;
 use crate::app::{App, Mode};
 use crate::game::{DeathCause, Game, MiniGame, Species, Stage, format_age};
 
-pub const MIN_WIDTH: i32 = 76;
-pub const MIN_HEIGHT: i32 = 23;
+pub const MIN_WIDTH: i32 = 50;
+pub const MIN_HEIGHT: i32 = 13;
 
 const fn rgb(hex: u32) -> C {
     C::Rgb {
@@ -95,6 +95,19 @@ const HELP_ROWS: &[(&str, bool)] = &[
     ),
 ];
 
+const COMPACT_HELP_ROWS: &[(&str, bool)] = &[
+    ("CARE", true),
+    (" 1 Meal  2 Treat  3 Play  4 Clean", false),
+    (" 5 Sleep  6 Medicine  7 Train  8 Pet", false),
+    (" Child+ for Play/Train. Sleep restores energy.", false),
+    ("LIFE", true),
+    (" Egg>Baby>Child>Teen>Adult>Elder (48h)", false),
+    (" Neglect causes illness and care mistakes.", false),
+    (" Adult forms: Spark, Dewdrop or Pebble.", false),
+    ("SAVES", true),
+    (" Autosave on actions; [S] saves, [Q] quits.", false),
+];
+
 const ACTIONS: [(&str, &str, &str, C); 8] = [
     ("1", "▲", "Meal", rgb(0xFFC9B5)),
     ("2", "★", "Treat", rgb(0xFF9EC4)),
@@ -137,13 +150,17 @@ fn colors_enabled() -> bool {
 }
 
 fn reduced_motion() -> bool {
-    ["POCKET_PET_REDUCED_MOTION", "NO_MOTION"]
-        .iter()
-        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+    [
+        "HATCHWICK_REDUCED_MOTION",
+        "POCKET_PET_REDUCED_MOTION",
+        "NO_MOTION",
+    ]
+    .iter()
+    .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
-fn scene_area(canvas: &Canvas) -> (i32, i32) {
-    (1, (canvas.height() - 3).max(1))
+fn compact_layout(canvas: &Canvas) -> bool {
+    canvas.width() < 64 || canvas.height() < 15
 }
 
 fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool) {
@@ -209,11 +226,46 @@ fn needs_attention(game: &Game) -> bool {
             || game.health < 25.0)
 }
 
-fn draw_top_bar(canvas: &mut Canvas, app: &App) {
-    let w = canvas.width();
-    let game = app.game();
-    canvas.fill_rect(0, 0, w, 1, ' ', BAR_INK, BAR_BG);
+fn overlay_color(bg: C) -> C {
+    match bg {
+        C::Rgb { r, g, b } => {
+            let luminance =
+                (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0;
+            if luminance > 0.56 { INK } else { BAR_INK }
+        }
+        _ => C::Reset,
+    }
+}
 
+/// Write text directly over a scene row, keeping each cell's background so the
+/// sky/pet pixel underneath still shows around the glyphs.
+fn draw_overlay_text(canvas: &mut Canvas, x: i32, y: i32, text: &str, bold: bool) {
+    for (index, ch) in text.chars().enumerate() {
+        let cx = x + index as i32;
+        let Some(cell) = canvas.get(cx, y) else {
+            continue;
+        };
+        let bg = cell.bg;
+        let fg = overlay_color(bg);
+        canvas.paint(cx, y, ch, fg, bg, bold);
+    }
+}
+
+fn draw_overlay_center(canvas: &mut Canvas, y: i32, text: &str, bold: bool) {
+    let x = ((canvas.width() - text.chars().count() as i32) / 2).max(1);
+    draw_overlay_text(canvas, x, y, text, bold);
+}
+
+fn draw_status_overlay(canvas: &mut Canvas, app: &App, compact: bool) {
+    let w = canvas.width();
+    if compact && let Some(message) = app.recent_message() {
+        let text = clipped(message, (w - 2).max(1) as usize);
+        draw_overlay_center(canvas, 1, &text, true);
+        return;
+    }
+
+    let game = app.game();
+    let spaced = w >= 64;
     let pips: Vec<&str> = (0..6)
         .map(|index| {
             if index <= stage_index(game.stage) {
@@ -227,34 +279,41 @@ fn draw_top_bar(canvas: &mut Canvas, app: &App) {
     let hearts: Vec<&str> = (0..5)
         .map(|index| if index < hearts_count { "♥" } else { "♡" })
         .collect();
-    let center = format!("{}   {}", pips.join(" "), hearts.join(""));
+    let pips = pips.join(if spaced { " " } else { "" });
+    let hearts = hearts.join("");
+    let center = format!("{pips} {hearts}");
     let center_w = center.chars().count() as i32;
     let center_x = ((w - center_w) / 2).max(1);
 
     let stage = header_stage(game);
     let left = format!("✦ {} · {}", game.name, stage);
     let left_max = (center_x - 4).max(8) as usize;
-    canvas.text_on(1, 0, &clipped(&left, left_max), BAR_INK, BAR_BG, true);
-    canvas.center_on(0, w, 0, &center, BAR_ACCENT, BAR_BG, false);
-    if needs_attention(game) {
-        canvas.text_on(center_x - 2, 0, "!", BAR_ALERT, BAR_BG, true);
-    }
+    let left = clipped(&left, left_max);
+    draw_overlay_text(canvas, 1, 1, &left, true);
 
     let day = if app.night > 0.5 || !game.alive {
         "☾"
     } else {
         "☀"
     };
-    let right = format!("{} Gen {}", day, game.generation);
-    let rx = (w - 1 - right.chars().count() as i32).max(1);
-    canvas.text_on(rx, 0, &right, BAR_GOLD, BAR_BG, true);
+    let right = if w >= 60 {
+        format!("{day} Gen {}", game.generation)
+    } else {
+        format!("{day} G{}", game.generation)
+    };
+    let right_w = right.chars().count() as i32;
+    let right_x = (w - 1 - right_w).max(1);
+    draw_overlay_text(canvas, right_x, 1, &right, true);
+    draw_overlay_text(canvas, center_x, 1, &center, false);
+    if needs_attention(game) {
+        draw_overlay_text(canvas, center_x - 2, 1, "!", true);
+    }
 }
 
-fn draw_action_bar(canvas: &mut Canvas) {
+fn draw_action_row(canvas: &mut Canvas, y: i32, actions: &[(&str, &str, &str, C)]) {
     let w = canvas.width();
-    let y = canvas.height() - 2;
-    let count = ACTIONS.len() as i32;
-    for (index, (key, icon, label, color)) in ACTIONS.iter().enumerate() {
+    let count = actions.len() as i32;
+    for (index, (key, icon, label, color)) in actions.iter().enumerate() {
         let x0 = index as i32 * w / count;
         let x1 = (index as i32 + 1) * w / count;
         let width = (x1 - x0).max(1);
@@ -265,9 +324,8 @@ fn draw_action_bar(canvas: &mut Canvas) {
     }
 }
 
-fn draw_hint_bar(canvas: &mut Canvas, left: &str, message: &str) {
+fn draw_hint_bar(canvas: &mut Canvas, y: i32, left: &str, message: &str) {
     let w = canvas.width();
-    let y = canvas.height() - 1;
     canvas.fill_rect(0, y, w, 1, ' ', BAR_INK, BAR_BG_ALT);
     let left_w = left.chars().count() as i32;
     canvas.text_on(1, y, left, BAR_MUTED, BAR_BG_ALT, false);
@@ -277,6 +335,12 @@ fn draw_hint_bar(canvas: &mut Canvas, left: &str, message: &str) {
         let text = clipped(message, available);
         canvas.text_on(msg_x, y, &text, BAR_INK, BAR_BG_ALT, false);
     }
+}
+
+fn draw_footer_line(canvas: &mut Canvas, y: i32, text: &str, fg: C, bold: bool) {
+    let w = canvas.width();
+    canvas.fill_rect(0, y, w, 1, ' ', fg, BAR_BG_ALT);
+    canvas.center_on(0, w, y, text, fg, BAR_BG_ALT, bold);
 }
 
 fn draw_panel(canvas: &mut Canvas, x: i32, y: i32, width: i32, height: i32, bg: C, edge: C) {
@@ -305,13 +369,19 @@ fn draw_panel(canvas: &mut Canvas, x: i32, y: i32, width: i32, height: i32, bg: 
 }
 
 fn draw_main(canvas: &mut Canvas, app: &App, color: bool) {
+    let compact = compact_layout(canvas);
+    let height = canvas.height();
+    let (scene_rows, bottom_row, hint_row) = if compact {
+        (height - 2, height - 1, None)
+    } else {
+        (height - 3, height - 2, Some(height - 1))
+    };
     let game = app.game();
-    let (top, rows) = scene_area(canvas);
     let bubble = scene::default_bubble(game);
     scene::draw_scene(
         canvas,
-        top,
-        rows,
+        1,
+        scene_rows,
         game,
         app.anim_time,
         app.night,
@@ -320,14 +390,17 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool) {
         color,
         reduced_motion(),
     );
-    draw_top_bar(canvas, app);
-    draw_action_bar(canvas);
-    let message = app
-        .messages()
-        .back()
-        .map(String::as_str)
-        .unwrap_or_else(|| context_hint(game));
-    draw_hint_bar(canvas, "[H] Help  [S] Save  [Q] Quit", message);
+    draw_status_overlay(canvas, app, compact);
+    draw_action_row(canvas, 0, &ACTIONS[..4]);
+    draw_action_row(canvas, bottom_row, &ACTIONS[4..]);
+    if let Some(y) = hint_row {
+        let message = app
+            .messages()
+            .back()
+            .map(String::as_str)
+            .unwrap_or_else(|| context_hint(game));
+        draw_hint_bar(canvas, y, "[H] Help  [S] Save  [Q] Quit", message);
+    }
 }
 
 fn context_hint(game: &Game) -> &'static str {
@@ -351,12 +424,21 @@ fn context_hint(game: &Game) -> &'static str {
 }
 
 fn draw_name_entry(canvas: &mut Canvas, app: &App, color: bool) {
+    let compact = canvas.width() < 72 || canvas.height() < 20;
+    if compact {
+        draw_name_entry_compact(canvas, app, color);
+    } else {
+        draw_name_entry_full(canvas, app, color);
+    }
+}
+
+fn draw_name_entry_full(canvas: &mut Canvas, app: &App, color: bool) {
     let w = canvas.width();
-    let (top, rows) = scene_area(canvas);
+    let height = canvas.height();
     scene::draw_scene(
         canvas,
-        top,
-        rows,
+        1,
+        height - 2,
         &app.game,
         app.anim_time,
         0.0,
@@ -366,7 +448,7 @@ fn draw_name_entry(canvas: &mut Canvas, app: &App, color: bool) {
         reduced_motion(),
     );
     canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ POCKET PET", BAR_GOLD, BAR_BG, true);
+    canvas.text_on(1, 0, "✦ HATCHWICK", BAR_GOLD, BAR_BG, true);
     canvas.center_on(
         0,
         w,
@@ -381,73 +463,126 @@ fn draw_name_entry(canvas: &mut Canvas, app: &App, color: bool) {
     let x = (w - box_width) / 2;
     let y = 2;
     draw_panel(canvas, x, y, box_width, 7, PAPER, EDGE);
+    draw_name_fields(canvas, app, x + 1, box_width - 2, y, false);
+    draw_footer_line(
+        canvas,
+        height - 1,
+        "A cozy pixel friend is waiting to hatch",
+        BAR_MUTED,
+        false,
+    );
+}
+
+fn draw_name_entry_compact(canvas: &mut Canvas, app: &App, color: bool) {
+    let w = canvas.width();
+    let height = canvas.height();
+
+    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
+    canvas.text_on(1, 0, "✦ HATCHWICK", BAR_GOLD, BAR_BG, true);
+    let right = "New friend";
+    let rx = (w - 1 - right.chars().count() as i32).max(1);
+    canvas.text_on(rx, 0, right, BAR_MUTED, BAR_BG, false);
+
+    canvas.fill_rect(0, 1, w, 3, ' ', INK, PAPER);
+    draw_name_fields(canvas, app, 0, w, 1, true);
+
+    let scene_rows = height - 5;
+    scene::draw_scene(
+        canvas,
+        4,
+        scene_rows,
+        &app.game,
+        app.anim_time,
+        0.0,
+        None,
+        None,
+        color,
+        reduced_motion(),
+    );
+    let hint = if app.has_game {
+        "Enter to begin   Esc to go back   Ctrl-C to quit"
+    } else {
+        "Type a name (12 max)  Enter to begin  Ctrl-C quit"
+    };
+    draw_footer_line(
+        canvas,
+        height - 1,
+        &clipped(hint, w as usize),
+        BAR_MUTED,
+        false,
+    );
+}
+
+fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, compact: bool) {
     let generation = if app.has_game {
         format!("Generation {} - a new beginning.", app.name_generation)
     } else {
         format!("Generation {} - your first egg.", app.name_generation)
     };
-    canvas.center_on(x + 1, box_width - 2, y + 1, &generation, INK, PAPER, false);
+    let title_y = if compact { y } else { y + 1 };
+    let prompt_y = if compact { y + 1 } else { y + 2 };
+    let input_y = if compact { y + 2 } else { y + 3 };
+    canvas.center_on(x, width, title_y, &generation, INK, PAPER, false);
     canvas.center_on(
-        x + 1,
-        box_width - 2,
-        y + 2,
+        x,
+        width,
+        prompt_y,
         "Name your pet (Enter for Mochi):",
         INK,
         PAPER,
         true,
     );
     canvas.center_on(
-        x + 1,
-        box_width - 2,
-        y + 3,
+        x,
+        width,
+        input_y,
         &format!("{}_", app.name_input),
         rgb(0xC85C7A),
         PAPER,
         true,
     );
-    let hint = if app.has_game {
-        "Enter to begin   Esc to go back   Ctrl-C to quit"
-    } else {
-        "Type a name up to 12 letters   Enter to begin   Ctrl-C to quit"
-    };
-    canvas.center_on(
-        x + 1,
-        box_width - 2,
-        y + 5,
-        hint,
-        rgb(0x7A6A91),
-        PAPER,
-        false,
-    );
-
-    canvas.fill_rect(0, canvas.height() - 1, w, 1, ' ', BAR_INK, BAR_BG_ALT);
-    canvas.center_on(
-        0,
-        w,
-        canvas.height() - 1,
-        "A cozy pixel friend is waiting to hatch",
-        BAR_MUTED,
-        BAR_BG_ALT,
-        false,
-    );
+    if !compact {
+        let hint = if app.has_game {
+            "Enter to begin   Esc to go back   Ctrl-C to quit"
+        } else {
+            "Type a name up to 12 letters   Enter to begin   Ctrl-C to quit"
+        };
+        canvas.center_on(x, width, y + 5, hint, rgb(0x7A6A91), PAPER, false);
+    }
 }
 
 fn draw_help(canvas: &mut Canvas) {
     let (w, h) = (canvas.width(), canvas.height());
+    let full = w >= 72 && h >= 23;
     canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
-    canvas.text_on(2, 0, "✦ POCKET PET", BAR_GOLD, DARK_BG, true);
+    canvas.text_on(2, 0, "✦ HATCHWICK", BAR_GOLD, DARK_BG, true);
     canvas.text_on(16, 0, "/ HOW TO PLAY", BAR_INK, DARK_BG, false);
     canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
 
-    for (index, (text, header)) in HELP_ROWS.iter().enumerate() {
-        if text.is_empty() {
-            continue;
+    if full {
+        for (index, (text, header)) in HELP_ROWS.iter().enumerate() {
+            if text.is_empty() {
+                continue;
+            }
+            let y = 3 + index as i32;
+            if *header {
+                canvas.text_on(2, y, text, BAR_GOLD, DARK_BG, true);
+            } else {
+                canvas.text_on(2, y, text, BAR_INK, DARK_BG, false);
+            }
         }
-        let y = 3 + index as i32;
-        if *header {
-            canvas.text_on(2, y, text, BAR_GOLD, DARK_BG, true);
-        } else {
-            canvas.text_on(2, y, text, BAR_INK, DARK_BG, false);
+    } else {
+        for (index, (text, header)) in COMPACT_HELP_ROWS.iter().enumerate() {
+            let y = 2 + index as i32;
+            if y >= h - 1 {
+                break;
+            }
+            let text = clipped(text, (w - 2).max(1) as usize);
+            if *header {
+                canvas.text_on(2, y, &text, BAR_GOLD, DARK_BG, true);
+            } else {
+                canvas.text_on(2, y, &text, BAR_INK, DARK_BG, false);
+            }
         }
     }
     canvas.center_on(
@@ -466,44 +601,56 @@ fn draw_mini(canvas: &mut Canvas, app: &App, color: bool) {
         draw_main(canvas, app, color);
         return;
     };
-    let (top, rows) = scene_area(canvas);
+    let compact = compact_layout(canvas);
+    let height = canvas.height();
+    let (scene_rows, legend_y, hint_y) = if compact {
+        (height - 2, None, Some(height - 1))
+    } else {
+        (height - 3, Some(height - 2), Some(height - 1))
+    };
     scene::draw_minigame_scene(
         canvas,
-        top,
-        rows,
+        1,
+        scene_rows,
         mini,
         app.anim_time,
         color,
         reduced_motion(),
     );
     draw_mini_top(canvas, mini);
-    draw_mini_legend(canvas);
-    let hint = "A / D or arrow keys to move     Esc to stop";
-    canvas.fill_rect(
-        0,
-        canvas.height() - 1,
-        canvas.width(),
-        1,
-        ' ',
-        BAR_INK,
-        BAR_BG_ALT,
-    );
-    canvas.center_on(
-        0,
-        canvas.width(),
-        canvas.height() - 1,
-        hint,
-        BAR_INK,
-        BAR_BG_ALT,
-        false,
-    );
+    if let Some(y) = legend_y {
+        draw_mini_legend(canvas, y);
+    }
+    if let Some(y) = hint_y {
+        if compact {
+            draw_footer_line(
+                canvas,
+                y,
+                "Fruit +2  Star +4  Rock -3   A/D Move  Esc Stop",
+                BAR_INK,
+                false,
+            );
+        } else {
+            draw_footer_line(
+                canvas,
+                y,
+                "A / D or arrow keys to move     Esc to stop",
+                BAR_INK,
+                false,
+            );
+        }
+    }
 }
 
 fn draw_mini_top(canvas: &mut Canvas, mini: &MiniGame) {
     let w = canvas.width();
     canvas.fill_rect(0, 0, w, 1, ' ', BAR_INK, BAR_BG);
     canvas.text_on(1, 0, "✦ CATCH THE STARS", BAR_GOLD, BAR_BG, true);
-    let status = format!("Time {:>4.1}s   Score {}", mini.time_left(), mini.score);
+    let status = if w >= 64 {
+        format!("Time {:>4.1}s   Score {}", mini.time_left(), mini.score)
+    } else {
+        format!("{:>4.1}s  Score {}", mini.time_left(), mini.score)
+    };
     let sx = (w - 1 - status.chars().count() as i32).max(18);
     canvas.text_on(sx, 0, &status, BAR_INK, BAR_BG, true);
     if mini.time_left() < 4.0 {
@@ -511,9 +658,8 @@ fn draw_mini_top(canvas: &mut Canvas, mini: &MiniGame) {
     }
 }
 
-fn draw_mini_legend(canvas: &mut Canvas) {
+fn draw_mini_legend(canvas: &mut Canvas, y: i32) {
     let w = canvas.width();
-    let y = canvas.height() - 2;
     canvas.fill_rect(0, y, w, 1, ' ', BAR_INK, BAR_BG);
     let parts = [
         ("● Fruit +2", rgb(0xFF9EC4)),
@@ -534,12 +680,22 @@ fn draw_mini_legend(canvas: &mut Canvas) {
 }
 
 fn draw_dead(canvas: &mut Canvas, app: &App, color: bool) {
+    let full = canvas.width() >= 72 && canvas.height() >= 22;
+    if full {
+        draw_dead_full(canvas, app, color);
+    } else {
+        draw_dead_compact(canvas, app, color);
+    }
+}
+
+fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool) {
     let game = app.game();
-    let (top, rows) = scene_area(canvas);
+    let w = canvas.width();
+    let height = canvas.height();
     scene::draw_scene(
         canvas,
-        top,
-        rows,
+        1,
+        height - 2,
         game,
         app.anim_time,
         1.0,
@@ -548,9 +704,18 @@ fn draw_dead(canvas: &mut Canvas, app: &App, color: bool) {
         color,
         reduced_motion(),
     );
-    draw_top_bar(canvas, app);
+    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
+    canvas.text_on(1, 0, "✦ HATCHWICK", BAR_GOLD, BAR_BG, true);
+    canvas.center_on(
+        0,
+        w,
+        0,
+        &format!("Remembering {}", game.name),
+        BAR_ACCENT,
+        BAR_BG,
+        true,
+    );
 
-    let w = canvas.width();
     let box_width = (w - 12).clamp(52, 72);
     let x = (w - box_width) / 2;
     let y = 2;
@@ -603,14 +768,100 @@ fn draw_dead(canvas: &mut Canvas, app: &App, color: bool) {
 
     let next_generation = game.generation.saturating_add(1);
     let left = format!("[N] Hatch generation {next_generation}     [Q] Quit");
-    draw_hint_bar(canvas, &left, "A little light stays in your pocket.");
+    draw_hint_bar(
+        canvas,
+        height - 1,
+        &left,
+        "A little light stays in your pocket.",
+    );
+}
+
+fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool) {
+    let game = app.game();
+    let w = canvas.width();
+    let height = canvas.height();
+    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
+    canvas.center_on(
+        0,
+        w,
+        0,
+        &clipped(
+            &format!("Remembering {}", game.name),
+            (w - 2).max(1) as usize,
+        ),
+        BAR_ACCENT,
+        BAR_BG,
+        true,
+    );
+
+    canvas.fill_rect(0, 1, w, 2, ' ', INK, PAPER);
+    let lived = format!(
+        "{} lived {} and reached the {} stage.",
+        game.name,
+        format_age(game.age),
+        game.stage.label()
+    );
+    canvas.center_on(
+        0,
+        w,
+        1,
+        &clipped(&lived, (w - 2).max(1) as usize),
+        INK,
+        PAPER,
+        false,
+    );
+    let cause = game.death.map_or("Unknown", DeathCause::label);
+    let details = format!(
+        "Cause: {cause}  Care mistakes: {}  Gen: {}",
+        game.care_mistakes, game.generation
+    );
+    canvas.center_on(
+        0,
+        w,
+        2,
+        &clipped(&details, (w - 2).max(1) as usize),
+        INK,
+        PAPER,
+        false,
+    );
+
+    let scene_rows = height - 4;
+    scene::draw_scene(
+        canvas,
+        3,
+        scene_rows,
+        game,
+        app.anim_time,
+        1.0,
+        app.effect,
+        None,
+        color,
+        reduced_motion(),
+    );
+    let next_generation = game.generation.saturating_add(1);
+    draw_footer_line(
+        canvas,
+        height - 1,
+        &format!("[N] Hatch generation {next_generation}   [Q] Quit"),
+        BAR_GOLD,
+        true,
+    );
 }
 
 fn draw_recover(canvas: &mut Canvas, app: &App) {
+    let full = canvas.width() >= 72 && canvas.height() >= 20;
+    if full {
+        draw_recover_full(canvas, app);
+    } else {
+        draw_recover_compact(canvas, app);
+    }
+}
+
+fn draw_recover_full(canvas: &mut Canvas, app: &App) {
     let (w, h) = (canvas.width(), canvas.height());
     let max_chars = (w - 8).max(0) as usize;
     canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
-    canvas.text_on(2, 0, "✦ POCKET PET", BAR_GOLD, DARK_BG, true);
+    canvas.text_on(2, 0, "✦ HATCHWICK", BAR_GOLD, DARK_BG, true);
     canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
     canvas.center_on(
         0,
@@ -712,6 +963,100 @@ fn draw_recover(canvas: &mut Canvas, app: &App) {
     );
 }
 
+fn draw_recover_compact(canvas: &mut Canvas, app: &App) {
+    let (w, h) = (canvas.width(), canvas.height());
+    let max_chars = (w - 4).max(0) as usize;
+    canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
+    canvas.text_on(2, 0, "✦ HATCHWICK", BAR_GOLD, DARK_BG, true);
+    canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
+    canvas.center_on(
+        0,
+        w,
+        2,
+        "The save file could not be read.",
+        BAR_GOLD,
+        DARK_BG,
+        true,
+    );
+    canvas.center_on(
+        0,
+        w,
+        3,
+        &format!("({})", clipped(&app.recovery_message, max_chars)),
+        BAR_MUTED,
+        DARK_BG,
+        false,
+    );
+    canvas.center_on(
+        0,
+        w,
+        4,
+        &format!(
+            "Save: {}",
+            clipped(&app.store_path().display().to_string(), max_chars)
+        ),
+        BAR_MUTED,
+        DARK_BG,
+        false,
+    );
+
+    let has_backup = app.recovery_backup.is_some();
+    if has_backup {
+        canvas.center_on(
+            0,
+            w,
+            6,
+            "A valid backup is available.",
+            rgb(0xA8E6CF),
+            DARK_BG,
+            false,
+        );
+        canvas.center_on(
+            0,
+            w,
+            8,
+            "[B] Restore backup  [N] New pet  [Q] Quit",
+            BAR_GOLD,
+            DARK_BG,
+            true,
+        );
+    } else {
+        canvas.center_on(
+            0,
+            w,
+            6,
+            "No valid backup is available.",
+            BAR_ALERT,
+            DARK_BG,
+            false,
+        );
+        canvas.center_on(
+            0,
+            w,
+            8,
+            "[N] Start a new pet  [Q] Quit",
+            BAR_GOLD,
+            DARK_BG,
+            true,
+        );
+    }
+    let note = if h >= 14 {
+        "Starting new or restoring rewrites the save."
+    } else {
+        "Starting fresh rewrites the save."
+    };
+    canvas.center_on(0, w, h - 3, note, BAR_INK, DARK_BG, false);
+    canvas.center_on(
+        0,
+        w,
+        h - 1,
+        "Q or Esc quits without writing anything.",
+        BAR_MUTED,
+        DARK_BG,
+        false,
+    );
+}
+
 fn clipped(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars {
@@ -727,7 +1072,7 @@ fn clipped(text: &str, max_chars: usize) -> String {
 
 fn draw_confirm(canvas: &mut Canvas, app: &App) {
     let (w, h) = (canvas.width(), canvas.height());
-    let box_width = 54;
+    let box_width = 54.min(w - 4);
     let box_height = 7;
     let x = (w - box_width) / 2;
     let y = (h - box_height) / 2;
@@ -737,7 +1082,7 @@ fn draw_confirm(canvas: &mut Canvas, app: &App) {
         x + 1,
         box_width - 2,
         y + 1,
-        "Quit Pocket Pet?",
+        "Quit Hatchwick?",
         rgb(0xC85C7A),
         PAPER,
         true,

@@ -160,9 +160,11 @@ impl App {
 
     /// The newest message while it is fresh enough to show as a toast.
     pub(crate) fn recent_message(&self) -> Option<&str> {
-        (self.message_age < MESSAGE_FRESH_SECS)
-            .then(|| self.messages.back().map(String::as_str))
-            .flatten()
+        if self.message_age < MESSAGE_FRESH_SECS {
+            self.messages.back().map(String::as_str)
+        } else {
+            None
+        }
     }
 
     pub fn store_path(&self) -> &Path {

@@ -22,7 +22,7 @@ impl Drop for TempDir {
 
 fn temp_store() -> (TempDir, Store) {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("pocket-pet-ui-test-{}-{id}", std::process::id()));
+    let dir = env::temp_dir().join(format!("hatchwick-ui-test-{}-{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let store = Store::new(dir.join("save.txt"));
@@ -70,7 +70,7 @@ fn name_screen_shows_the_prompt_and_default_generation() {
     let text = screen_text(&canvas);
 
     assert_eq!(canvas.cells().len(), 80 * 24);
-    assert!(text.contains("POCKET PET"));
+    assert!(text.contains("HATCHWICK"));
     assert!(text.contains("Name your pet (Enter for Mochi):"));
     assert!(text.contains("Generation 1 - your first egg."));
 }
@@ -159,7 +159,7 @@ fn confirm_dialog_draws_over_the_current_screen() {
     press(&mut app, KeyCode::Char('q'), 100);
     let text = screen_text(&render(&app, 80, 24));
 
-    assert!(text.contains("Quit Pocket Pet?"));
+    assert!(text.contains("Quit Hatchwick?"));
     assert!(text.contains("Your progress will be saved."));
     assert!(text.contains("[Y] Save and quit"));
     assert!(text.contains("1 ▲ Meal"));
@@ -237,6 +237,87 @@ fn recover_screen_without_backup_does_not_offer_restore() {
 }
 
 #[test]
+fn compact_main_layout_puts_four_actions_on_top_and_bottom() {
+    let (_dir, store) = temp_store();
+    let app = loaded_app(&store, &child_game(), 100);
+    let canvas = render(&app, MIN_WIDTH as u16, MIN_HEIGHT as u16);
+    let text = screen_text(&canvas);
+    let lines: Vec<&str> = text.lines().collect();
+
+    assert_eq!(canvas.cells().len(), 50 * 13);
+    assert!(!text.contains("Terminal too small"));
+    let top = lines[0];
+    assert!(top.contains("1 ▲ Meal"));
+    assert!(top.contains("2 ★ Treat"));
+    assert!(top.contains("3 ♪ Play"));
+    assert!(top.contains("4 ✿ Clean"));
+    assert!(!top.contains("Sleep"));
+    let bottom = lines[12];
+    assert!(bottom.contains("5 ☾ Sleep"));
+    assert!(bottom.contains("6 + Med"));
+    assert!(bottom.contains("7 ↑ Train"));
+    assert!(bottom.contains("8 ♥ Pet"));
+    assert!(!bottom.contains("Meal"));
+    assert!(text.contains("Mochi"));
+    let pixel_cells = canvas
+        .cells()
+        .iter()
+        .filter(|cell| cell.ch == '▀' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
+        .count();
+    assert!(pixel_cells > 450, "expected the compact pixel scene");
+}
+
+#[test]
+fn compact_screens_all_render_at_the_minimum_size() {
+    let (_dir, store) = temp_store();
+
+    let name_app = App::new(store.clone(), 100, 1);
+    let name = screen_text(&render(&name_app, 50, 13));
+    assert!(name.contains("HATCHWICK"));
+    assert!(name.contains("Name your pet (Enter for Mochi):"));
+    assert!(!name.contains("Terminal too small"));
+
+    let mut active = loaded_app(&store, &child_game(), 100);
+    press(&mut active, KeyCode::Char('h'), 100);
+    let help = screen_text(&render(&active, 50, 13));
+    assert!(help.contains("CARE"));
+    assert!(help.contains("SAVES"));
+    assert!(help.contains("Press H, Esc or Enter to return."));
+    press(&mut active, KeyCode::Esc, 100);
+
+    press(&mut active, KeyCode::Char('3'), 100);
+    let mini = screen_text(&render(&active, 50, 13));
+    assert!(mini.contains("CATCH THE STARS"));
+    assert!(mini.contains("Score 0"));
+    assert!(mini.contains("Fruit +2"));
+    assert!(mini.contains("A/D Move"));
+    press(&mut active, KeyCode::Esc, 100);
+
+    let mut old = Game::new("Mochi", 3, 9);
+    old.stage = Stage::Elder;
+    old.species = Species::Spark;
+    old.age = 200_000.0;
+    old.alive = false;
+    old.death = Some(DeathCause::OldAge);
+    old.care_mistakes = 4;
+    let dead_app = loaded_app(&store, &old, 100);
+    let dead = screen_text(&render(&dead_app, 50, 13));
+    assert!(dead.contains("Remembering Mochi"));
+    assert!(dead.contains("Care mistakes: 4"));
+    assert!(dead.contains("[N] Hatch generation 4"));
+}
+
+#[test]
+fn compact_status_bar_temporarily_shows_the_latest_message() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('1'), 100);
+    let message = app.messages().back().cloned().expect("action message");
+    let text = screen_text(&render(&app, 50, 13));
+    assert!(text.contains(&message));
+}
+
+#[test]
 fn tiny_terminals_get_a_resize_message_instead_of_broken_layout() {
     let (_dir, store) = temp_store();
     let app = loaded_app(&store, &child_game(), 100);
@@ -245,6 +326,6 @@ fn tiny_terminals_get_a_resize_message_instead_of_broken_layout() {
 
     assert_eq!(canvas.cells().len(), 40 * 10);
     assert!(text.contains("Terminal too small"));
-    assert!(text.contains("Need at least 76 x 23 cells."));
+    assert!(text.contains("Need at least 50 x 13 cells."));
     assert!(!text.contains("Satiety"));
 }

@@ -4,16 +4,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use pocket_pet::app::{App, Mode};
-use pocket_pet::clock::{Delta, Ticker, seed_from_clock, unix_now};
-use pocket_pet::store::Store;
-use pocket_pet::terminal::Terminal;
+use hatchwick::app::{App, Mode};
+use hatchwick::clock::{Delta, Ticker, seed_from_clock, unix_now};
+use hatchwick::store::Store;
+use hatchwick::terminal::Terminal;
 
 const USAGE: &str = "\
-POCKET PET - a small virtual pet that lives in your terminal
+HATCHWICK - a cozy pixel companion that lives in your terminal
 
 USAGE:
-    pocket-pet [--save <PATH>]
+    hatchwick [--save <PATH>]
 
 OPTIONS:
     --save <PATH>    Use a specific save file
@@ -21,9 +21,10 @@ OPTIONS:
     -V, --version    Show the version
 
 ENVIRONMENT:
-    POCKET_PET_SAVE  Save file path when --save is not given
-    XDG_DATA_HOME    Base for the default save location
-    NO_COLOR         Disable colors
+    HATCHWICK_SAVE          Save file path when --save is not given
+    XDG_DATA_HOME           Base for the default save location
+    NO_COLOR                Disable colors
+    HATCHWICK_REDUCED_MOTION  Calm the ambient animations
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,7 +38,7 @@ fn main() -> ExitCode {
     let command = match parse_args(env::args().skip(1)) {
         Ok(command) => command,
         Err(error) => {
-            eprintln!("pocket-pet: {error}\n\n{USAGE}");
+            eprintln!("hatchwick: {error}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -56,7 +57,7 @@ fn main() -> ExitCode {
             match run(store) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("pocket-pet: {error}");
+                    eprintln!("hatchwick: {error}");
                     ExitCode::FAILURE
                 }
             }
@@ -115,7 +116,7 @@ fn run(store: Store) -> Result<(), Box<dyn Error>> {
     }
 
     if let Some(warning) = app.exit_warning() {
-        eprintln!("pocket-pet: {warning}");
+        eprintln!("hatchwick: {warning}");
     }
     Ok(())
 }

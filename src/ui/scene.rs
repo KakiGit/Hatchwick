@@ -166,7 +166,11 @@ pub(crate) fn draw_scene(
     let pet_t = anim * if reduce_motion { 0.45 } else { 1.0 };
 
     let horizon = ((f64::from(pixel_h) * 0.66).round() as i32).clamp(6, (pixel_h - 6).max(6));
-    let ground_y = pixel_h - (pixel_h / 7).max(5);
+    let ground_y = if pixel_h < 28 {
+        pixel_h
+    } else {
+        pixel_h - (pixel_h / 7).max(5)
+    };
 
     let scale = if pixel_h >= 60 && w >= 100 { 2 } else { 1 };
     let sprite = sprite_for(game);
@@ -192,7 +196,7 @@ pub(crate) fn draw_scene(
         &mut pixels,
         &colors,
         metrics,
-        ground_y,
+        ground_y.min(pixel_h - 1),
         pet_t,
         game,
         reduce_motion,
@@ -232,7 +236,10 @@ pub(crate) fn draw_scene(
     }
 
     if let Some(text) = bubble {
-        draw_bubble(canvas, scene_top, w, pet, text);
+        // Only float a bubble when there is clear sky above the pet.
+        if pet.base_top.max(0) / 2 >= 5 {
+            draw_bubble(canvas, scene_top, w, pet, text);
+        }
     }
 }
 
@@ -247,7 +254,7 @@ fn pet_metrics(width: i32, ground_y: i32, sprite: &PetSprite, scale: i32) -> Met
     let pet_h = sprite.height * scale;
     Metrics {
         center_x: width / 2,
-        base_top: ground_y - pet_h,
+        base_top: (ground_y - pet_h).max(0),
         width: pet_w,
         height: pet_h,
         scale,
@@ -1139,7 +1146,7 @@ pub(crate) fn draw_minigame_scene(
     let ambient_t = anim * if reduce_motion { 0.25 } else { 1.0 };
 
     let horizon = ((f64::from(pixel_h) * 0.72).round() as i32).clamp(6, (pixel_h - 6).max(6));
-    let ground_y = pixel_h - (pixel_h / 8).max(4);
+    let ground_y = pixel_h - (pixel_h / 8).max(2);
     let scale = if pixel_h >= 60 && w >= 100 { 2 } else { 1 };
     let sky = Sky {
         horizon,
@@ -1156,7 +1163,13 @@ pub(crate) fn draw_minigame_scene(
     draw_flowers(&mut pixels, &colors, horizon, pixel_h, w, ambient_t);
     draw_fireflies(&mut pixels, &colors, horizon, pixel_h, w, ambient_t, night);
 
-    let margin = if w >= 100 { 18 } else { 8 };
+    let margin = if w >= 100 {
+        18
+    } else if w >= 70 {
+        8
+    } else {
+        5
+    };
     let span = f64::from((w - margin * 2).max(1));
     let columns = (MINI_COLUMNS.max(2) - 1) as f64;
     let column_x =

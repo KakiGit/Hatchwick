@@ -10,7 +10,8 @@ use crate::game::{
 };
 use crate::rng::Rng;
 
-const MAGIC: &str = "POCKETPET";
+const MAGIC: &str = "HATCHWICK";
+const LEGACY_MAGIC: &str = "POCKETPET";
 const VERSION: &str = "1";
 
 #[derive(Debug)]
@@ -94,6 +95,9 @@ impl Store {
 }
 
 pub fn default_path() -> PathBuf {
+    if let Some(path) = env::var_os("HATCHWICK_SAVE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(path);
+    }
     if let Some(path) = env::var_os("POCKET_PET_SAVE").filter(|v| !v.is_empty()) {
         return PathBuf::from(path);
     }
@@ -108,7 +112,13 @@ pub fn default_path() -> PathBuf {
         })
         .unwrap_or_else(|| PathBuf::from("."));
 
-    data_home.join("pocket-pet").join("save.txt")
+    let current = data_home.join("hatchwick").join("save.txt");
+    let legacy = data_home.join("pocket-pet").join("save.txt");
+    if !current.exists() && legacy.exists() {
+        legacy
+    } else {
+        current
+    }
 }
 
 fn read_saved(path: &Path) -> Result<Saved, ReadError> {
@@ -191,8 +201,9 @@ fn decode(text: &str) -> Result<Saved, String> {
 
 fn verify_header(header: &str, body: &str) -> Result<(), String> {
     let mut parts = header.split_whitespace();
-    if parts.next() != Some(MAGIC) {
-        return Err("not a Pocket Pet save".to_string());
+    match parts.next() {
+        Some(MAGIC) | Some(LEGACY_MAGIC) => {}
+        _ => return Err("not a Hatchwick save".to_string()),
     }
     match parts.next() {
         Some(VERSION) => {}

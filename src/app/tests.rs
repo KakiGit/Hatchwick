@@ -21,7 +21,7 @@ impl Drop for TempDir {
 
 fn temp_store() -> (TempDir, Store) {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("pocket-pet-app-test-{}-{id}", std::process::id()));
+    let dir = env::temp_dir().join(format!("hatchwick-app-test-{}-{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let store = Store::new(dir.join("save.txt"));

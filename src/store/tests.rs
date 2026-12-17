@@ -18,7 +18,7 @@ impl Drop for TempDir {
 
 fn temp_store() -> (TempDir, Store) {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("pocket-pet-test-{}-{id}", std::process::id()));
+    let dir = env::temp_dir().join(format!("hatchwick-test-{}-{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let store = Store::new(dir.join("save.txt"));
@@ -62,7 +62,7 @@ fn backup_text(store: &Store) -> String {
 }
 
 fn reseal(body: String) -> String {
-    format!("POCKETPET 1 {:016x}\n{body}", checksum(body.as_bytes()))
+    format!("HATCHWICK 1 {:016x}\n{body}", checksum(body.as_bytes()))
 }
 
 #[test]
@@ -80,6 +80,20 @@ fn save_round_trip_keeps_every_field() {
     let saved = loaded(&store);
     assert_eq!(saved.saved_at, 1_234);
     assert_eq!(saved.game, game);
+    assert!(
+        fs::read_to_string(store.path())
+            .expect("read save")
+            .starts_with("HATCHWICK 1 ")
+    );
+}
+
+#[test]
+fn legacy_pocket_pet_saves_still_load() {
+    let game = Game::new("Mochi", 1, 1);
+    let text = encode(&game, 9).replacen("HATCHWICK 1", "POCKETPET 1", 1);
+    let saved = decode(&text).expect("legacy save loads");
+    assert_eq!(saved.game, game);
+    assert_eq!(saved.saved_at, 9);
 }
 
 #[test]
@@ -124,7 +138,7 @@ fn corrupt_main_offers_the_backup() {
 
     match store.load() {
         LoadOutcome::Corrupt { message, backup } => {
-            assert!(message.contains("not a Pocket Pet save"), "{message}");
+            assert!(message.contains("not a Hatchwick save"), "{message}");
             assert_eq!(backup.expect("backup available").game, first);
         }
         other => panic!("expected corruption, got {other:?}"),
@@ -166,7 +180,7 @@ fn tampering_is_caught_by_the_checksum() {
 #[test]
 fn newer_versions_are_rejected_without_touching_the_file() {
     let (_dir, store) = temp_store();
-    let text = encode(&Game::new("Mochi", 1, 1), 5).replacen("POCKETPET 1", "POCKETPET 2", 1);
+    let text = encode(&Game::new("Mochi", 1, 1), 5).replacen("HATCHWICK 1", "HATCHWICK 2", 1);
     fs::write(store.path(), &text).expect("write future save");
 
     match store.load() {

@@ -1,4 +1,4 @@
-mod balance;
+pub(crate) mod balance;
 mod minigame;
 
 pub use minigame::{

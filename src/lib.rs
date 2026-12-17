@@ -1,6 +1,8 @@
 pub mod app;
 pub mod clock;
 pub mod game;
+#[cfg(feature = "demo-recorder")]
+pub mod recorder;
 pub mod rng;
 pub mod store;
 pub mod terminal;

@@ -2,6 +2,10 @@
 
 > *Every hold starts with a hatch.*
 
+<p align="center">
+  <img src="assets/hatchwick.gif" alt="Hatchwick demo: Mochi hatches and grows from Egg through Baby, Child, Teen, the three adult forms Spark, Dewdrop, and Pebble, and Elder, plays Catch the Stars, and sleeps under the stars in the terminal." width="1000">
+</p>
+
 A cozy pixel-art companion that lives in your terminal. A pastel meadow, six animated life stages, three adult forms, a catching mini-game, generations, offline progression, and crash-safe saves — with a name built to grow into roguelike delves, gear, decor, and a hold of your own.
 
 Written in Rust with original pixel art and **one direct dependency** (`crossterm`).
@@ -119,6 +123,9 @@ src/ui/pixel.rs          RGB pixel canvas and half-block blitter
 src/ui/sprites.rs        original pixel palettes and sprite maps
 src/ui/scene.rs          animated day/night meadow, pet rendering, particles, mini-game scene
 src/ui/canvas.rs         character-cell canvas
+src/recorder.rs          opt-in demo capture for the README GIF (demo-recorder feature)
+tools/record-gif/        GIF compositor, bundled fonts, and build requirements
+assets/hatchwick.gif     generated README demo banner
 .github/FUNDING.yml      GitHub Sponsors button configuration
 ```
 
@@ -131,6 +138,19 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+### Rebuilding the README GIF
+
+The demo banner is a deterministic capture of the real renderer, not a mock-up: the opt-in `demo-recorder` feature drives `App` through the scripted lifecycle at 100 × 21 cells and 25 fps, then a small Python compositor adds the chapter ribbons, outro card, and GIF encoding. The feature adds no dependencies to the game.
+
+```sh
+python3 -m pip install -r tools/record-gif/requirements.txt
+cargo run --release --features demo-recorder --bin record-demo -- target/demo-frames
+python3 tools/record-gif/build_gif.py            # writes assets/hatchwick.gif (1000 × 420)
+python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
+```
+
+`ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
 
 There are 93 tests (89 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and basket sliding, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, and rendering at the minimum terminal size.
 

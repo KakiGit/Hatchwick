@@ -80,6 +80,14 @@ impl MiniGame {
         (DURATION - self.elapsed).max(0.0)
     }
 
+    /// Recording aid: start a capture with only `remaining` seconds left so a
+    /// short GIF can show the finishing stretch of a full 18-second round.
+    #[cfg(feature = "demo-recorder")]
+    pub(crate) fn seek_to_remaining(&mut self, remaining: f64) {
+        self.elapsed = (DURATION - remaining).clamp(0.0, DURATION);
+        self.spawn_timer = 0.02;
+    }
+
     pub fn move_left(&mut self) {
         self.player = self.player.saturating_sub(1);
     }

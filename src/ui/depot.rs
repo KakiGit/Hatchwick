@@ -195,7 +195,18 @@ fn draw_details(
     if width < 6 || height < 3 {
         return;
     }
-    draw_panel(canvas, x, y, width, height, PAPER, EDGE);
+    let edge = match app
+        .game()
+        .depot()
+        .get(app.depot_cursor)
+        .map(|item| item.rarity)
+    {
+        Some(Rarity::Rare) => rgb_blue(),
+        Some(Rarity::Epic) => rgb_purple(),
+        Some(Rarity::Legendary) => rgb_gold(),
+        _ => EDGE,
+    };
+    draw_panel(canvas, x, y, width, height, PAPER, edge);
     let inner_x = x + 2;
     let inner_w = (width - 4).max(1) as usize;
     let bottom = y + height - 1;
@@ -374,6 +385,15 @@ fn draw_preview(
     }
     if app.game().depot().worn_slot_of(app.depot_cursor).is_some() {
         canvas.text_on(bx, y, "♥", rgb_gold(), bg, true);
+    }
+    if matches!(item.rarity, Rarity::Epic | Rarity::Legendary) && (app.anim_time * 4.0).sin() > 0.0
+    {
+        let glyph = if item.rarity == Rarity::Legendary {
+            "✦"
+        } else {
+            "★"
+        };
+        canvas.text_on(bx, y + rows - 1, glyph, rarity_ink(item.rarity), bg, true);
     }
 }
 

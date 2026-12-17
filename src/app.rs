@@ -229,6 +229,7 @@ pub struct App {
     pub(crate) effect: Option<Effect>,
     pub(crate) battle: Option<Battle>,
     pub(crate) battle_loot: Vec<Item>,
+    pub(crate) battle_result_age: f64,
     pub(crate) depot_cursor: usize,
     pub(crate) depot_held: Option<usize>,
     pub(crate) depot_message: String,
@@ -261,6 +262,7 @@ impl App {
             effect: None,
             battle: None,
             battle_loot: Vec::new(),
+            battle_result_age: 0.0,
             depot_cursor: 0,
             depot_held: None,
             depot_message: String::new(),
@@ -477,6 +479,9 @@ impl App {
             self.mode = Mode::Active;
             return;
         };
+        if finished {
+            self.battle_result_age += dt;
+        }
         if finished && !self.battle_rewarded {
             self.battle_rewarded = true;
             let (victory, kills, time) = self
@@ -643,6 +648,7 @@ impl App {
             ^ u64::from(self.game.generation);
         self.battle = Some(Battle::new(&self.game, seed));
         self.battle_loot.clear();
+        self.battle_result_age = 0.0;
         self.battle_rewarded = false;
         self.holds.clear();
         self.mode = Mode::Battle;
@@ -679,6 +685,7 @@ impl App {
     fn leave_battle(&mut self) {
         self.battle = None;
         self.battle_loot.clear();
+        self.battle_result_age = 0.0;
         self.battle_rewarded = false;
         self.holds.clear();
         self.mode = Mode::Active;
@@ -687,6 +694,7 @@ impl App {
     fn flee_battle(&mut self, now: u64) {
         self.battle = None;
         self.battle_loot.clear();
+        self.battle_result_age = 0.0;
         self.battle_rewarded = false;
         self.holds.clear();
         self.mode = Mode::Active;
@@ -924,6 +932,7 @@ impl App {
         self.mini = None;
         self.battle = None;
         self.battle_loot.clear();
+        self.battle_result_age = 0.0;
         self.battle_rewarded = false;
         self.depot_held = None;
         self.depot_message.clear();
@@ -947,6 +956,7 @@ impl App {
         self.mini = None;
         self.battle = None;
         self.battle_loot.clear();
+        self.battle_result_age = 0.0;
         self.battle_rewarded = false;
         self.depot_held = None;
         self.depot_message.clear();
@@ -980,6 +990,7 @@ impl App {
         self.mini = None;
         self.battle = None;
         self.battle_loot.clear();
+        self.battle_result_age = 0.0;
         self.battle_rewarded = false;
         self.depot_held = None;
         self.depot_message.clear();

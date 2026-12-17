@@ -646,3 +646,54 @@ fn depot_e_key_wears_and_removes_gear_and_saves() {
     assert!(app.depot_message.contains("Wore"));
     assert_eq!(&load(&store).game, app.game());
 }
+
+#[test]
+fn battle_supports_diagonal_movement() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    for reliable in [true, false] {
+        let mut app = App::new(store.clone(), 100, 1);
+        app.set_reliable_release(reliable);
+        press(&mut app, KeyCode::Char('b'), 100);
+        press(&mut app, KeyCode::Char('y'), 100);
+        let (start_x, start_y) = {
+            let b = app.battle().expect("battle");
+            (b.player_x, b.player_y)
+        };
+        app.handle_key(key(KeyCode::Char('d')), 100);
+        app.handle_key(key(KeyCode::Char('w')), 100);
+        for _ in 0..5 {
+            app.tick(0.05, 100);
+        }
+        let b = app.battle().expect("battle");
+        assert!(
+            b.player_x > start_x,
+            "right component missing reliable={reliable}"
+        );
+        assert!(
+            b.player_y < start_y,
+            "up component missing reliable={reliable}"
+        );
+    }
+}
+
+#[test]
+fn battle_result_age_advances_for_loot_animation() {
+    use crate::game::battle::BATTLE_DURATION;
+
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('b'), 100);
+    press(&mut app, KeyCode::Char('y'), 100);
+    {
+        let battle = app.battle.as_mut().expect("battle");
+        battle.enemies.clear();
+        battle.time = BATTLE_DURATION - 0.05;
+    }
+    app.tick(0.1, 100);
+    let first = app.battle_result_age;
+    assert!(first > 0.0);
+    app.tick(0.2, 100);
+    assert!(app.battle_result_age > first);
+}

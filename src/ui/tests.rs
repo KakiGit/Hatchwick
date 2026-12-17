@@ -418,3 +418,22 @@ fn hearth_scene_previews_worn_gear_on_the_character() {
     let geared_canvas = render(&geared_app, 80, 24);
     assert_ne!(plain_canvas.cells(), geared_canvas.cells());
 }
+
+#[test]
+fn battle_renders_far_into_the_infinite_map() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('b'), 100);
+    press(&mut app, KeyCode::Char('y'), 100);
+    {
+        let battle = app.battle.as_mut().expect("battle");
+        battle.enemies.clear();
+        battle.player_x = 50_000.0;
+        battle.player_y = -40_000.0;
+    }
+    let text = screen_text(&render(&app, 80, 24));
+    assert!(text.contains("DELVE"));
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("DELVE"));
+    assert!(!compact.contains("Terminal too small"));
+}

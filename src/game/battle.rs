@@ -203,8 +203,6 @@ impl Battle {
                 .map(|item| (item.appearance, item.kind))
         });
         let map = BiomeMap::generate(seed ^ 0x51A7_E123_4567_89AB);
-        let spawn_x = f64::from(map.width() / 2);
-        let spawn_y = f64::from(map.height() / 2);
         Self {
             seed,
             rng: Rng::from_seed(seed ^ 0xD31B_0001_CAFE_BABE),
@@ -212,8 +210,8 @@ impl Battle {
             worn,
             state: BattleState::Running,
             time: 0.0,
-            player_x: spawn_x,
-            player_y: spawn_y,
+            player_x: 0.0,
+            player_y: 0.0,
             hp: max_hp,
             max_hp,
             stats,
@@ -286,11 +284,8 @@ impl Battle {
         }
         let speed_bonus = f64::from(self.stats.speed.clamp(-50, 200)) / 100.0;
         let speed = BASE_PLAYER_SPEED * (1.0 + speed_bonus * 0.55).max(0.55);
-        let margin = PLAYER_RADIUS + 2.0;
-        self.player_x = (self.player_x + input_x * speed * dt)
-            .clamp(margin, f64::from(self.map.width()) - margin);
-        self.player_y = (self.player_y + input_y * speed * dt)
-            .clamp(margin, f64::from(self.map.height()) - margin);
+        self.player_x += input_x * speed * dt;
+        self.player_y += input_y * speed * dt;
     }
 
     fn spawn_wave(&mut self, dt: f64) {
@@ -354,11 +349,10 @@ impl Battle {
     fn spawn_position(&mut self, jitter: f64) -> (f64, f64) {
         let angle = fraction(self.rng.next_u64()) * TAU;
         let distance = SPAWN_MIN + fraction(self.rng.next_u64()) * (SPAWN_MAX - SPAWN_MIN) + jitter;
-        let x =
-            (self.player_x + angle.cos() * distance).clamp(3.0, f64::from(self.map.width()) - 3.0);
-        let y =
-            (self.player_y + angle.sin() * distance).clamp(3.0, f64::from(self.map.height()) - 3.0);
-        (x, y)
+        (
+            self.player_x + angle.cos() * distance,
+            self.player_y + angle.sin() * distance,
+        )
     }
 
     fn spawn_enemy(&mut self, kind: EnemyKind, x: f64, y: f64, progress: f64, elite: bool) {
@@ -473,12 +467,7 @@ impl Battle {
             projectile.x += projectile.vx * dt;
             projectile.y += projectile.vy * dt;
             projectile.life -= dt;
-            if projectile.life <= 0.0
-                || projectile.x < 0.0
-                || projectile.y < 0.0
-                || projectile.x > f64::from(self.map.width())
-                || projectile.y > f64::from(self.map.height())
-            {
+            if projectile.life <= 0.0 {
                 continue;
             }
             let mut hit_index = None;

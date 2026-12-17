@@ -30,7 +30,8 @@ The whole main screen is a pixel-art scene rendered with RGB half-block cells: o
 - **Delve:** a 45-second survivor-style battle mode — move with WASD/arrows while depot weapons auto-fire at waves of enemies, collect hearts, survive the Golem elite, and win generated loot.
 - **Wick / Depot:** arrange procedurally generated weapons and decor in a 4x3 cubby grid; adjacent items share aura bonuses that improve each other's stats. Rearrange before a Delve to change your combat power.
 - **Random hatch characters:** each new egg rolls a character palette, a trait (Brave, Sturdy, Swift, Clever), and base combat stats. Traits and the starter kit are shown in the Depot and new-egg message.
-- **Smooth biomes:** battle maps are generated from jittered biome regions across 8 biomes (Meadow, Forest, Beach, Desert, Snowfield, Autumn, Swamp, Crystal) blended with inverse-distance weights and domain warping, so crossing into an adjacent biome fades through a soft gradient instead of hard tiles.
+- **Infinite biome world:** the Delve map is endless, with no borders. Jittered Voronoi biome sites are hashed directly from cell coordinates for 8 biomes (Meadow, Forest, Beach, Desert, Snowfield, Autumn, Swamp, Crystal); every pixel blends the 3×3 surrounding sites with inverse-distance weights, so crossing into an adjacent biome always fades through a smooth gradient. The camera is centred on your companion — the map pans underneath while the character stays fixed on screen, eliminating pan jitter.
+- **Epic loot reveal:** clearing or surviving a Delve opens an animated reward ceremony with rarity-coloured light beams, falling/bouncing item icons, shockwave rings on landing, rotating ray bursts and sparkles for Epic/Legendary drops, plus confetti and a rarity-framed result panel.
 
 ## Run
 
@@ -105,6 +106,10 @@ Press `B` in Hearth mode and confirm to enter the Delve. The battle is a top-dow
 - Survive 45 seconds for **Victory** and two generated loot items; a heroic defeat can still drop one item after 5+ kills.
 - The arena is a larger procedural world with a camera that follows you across smoothly blended biomes. The HUD shows the current biome.
 - Battle rewards are added to the Depot in the first empty cubbies (12 slots total). Use `D` to arrange or `X` to discard items when full.
+
+<p align="center">
+  <img src="assets/loot-reveal.png" alt="Hatchwick Delve victory ceremony showing a Legendary weapon and Epic decor dropping through rarity-coloured light beams with rays, rings, sparkles, and confetti." width="800">
+</p>
 
 ## Depot, gear, and characters
 
@@ -200,7 +205,7 @@ python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
 
-There are 120 tests (116 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, battle direction changes on legacy terminals, generated item appearance/stats/synergies, pixel-icon uniqueness and palette/pattern differentiation (70+/80 unique icons across random rolls), depot arrangement/wearing/persistence and worn-gear Hearth preview, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
+There are 123 tests (119 library and 4 binary argument tests) with no test-only dependencies. They use a deterministic RNG and cover decay, sleeping, illness, medicine, care mistakes, evolution branches, death, old-age, offline limits (including a multi-year clock jump), mini-game scoring and held steering, battle direction changes on legacy terminals, generated item appearance/stats/synergies, pixel-icon uniqueness and palette/pattern differentiation (70+/80 unique icons across random rolls), depot arrangement/wearing/persistence and worn-gear Hearth preview, character generation, biome blending and smooth adjacent transitions, survivor battle simulation and loot, infinite biome determinism/far-coordinate rendering and smooth transitions, diagonal movement and instant battle direction changes, save round trips, checksum tampering, legacy save compatibility, backup recovery, screen state transitions, pixel-scene and night rendering, compact 50x13 screens, Depot and Delve rendering at multiple sizes, and rendering at the minimum terminal size.
 
 ## Support
 

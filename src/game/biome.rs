@@ -1,18 +1,15 @@
-//! Procedural world biomes with smooth, blended transitions.
+//! Infinite procedural biomes with smooth Voronoi-blended transitions.
 //!
-//! The battle map uses a deterministic jittered grid of biome sites. Every
-//! pixel blends all nearby site palettes with inverse-distance weights, so
-//! walking from one biome into another passes through a soft gradient instead
-//! of a hard tile edge.
+//! The world is an endless lattice of jittered biome sites, hashed from cell
+//! coordinates and the run seed. Any pixel samples the 3x3 cells around it and
+//! blends their palettes with inverse-distance weights, so there are no map
+//! borders and walking across a biome boundary fades smoothly.
 
 use crate::rng::Rng;
 
-pub const WORLD_WIDTH: i32 = 192;
-pub const WORLD_HEIGHT: i32 = 120;
 pub const BIOME_COUNT: usize = 8;
-pub const SITE_COLS: i32 = 5;
-pub const SITE_ROWS: i32 = 4;
-const SITE_COUNT: usize = (SITE_COLS * SITE_ROWS) as usize;
+pub const CELL_W: f64 = 34.0;
+pub const CELL_H: f64 = 30.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Biome {
@@ -79,7 +76,7 @@ impl Biome {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 struct Site {
     x: f64,
     y: f64,
@@ -89,157 +86,92 @@ struct Site {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BiomeMap {
     pub seed: u64,
-    width: i32,
-    height: i32,
-    sites: Vec<Site>,
-    colors: Vec<[u8; 3]>,
-    phase: f64,
 }
 
 impl BiomeMap {
     pub fn generate(seed: u64) -> Self {
-        let mut rng = Rng::from_seed(seed ^ 0xB10E_5EED_1234_5678);
-        let sites = build_sites(&mut rng);
-        let phase = (rng.range(1000) as f64 / 1000.0) * std::f64::consts::TAU;
-        let width = WORLD_WIDTH;
-        let height = WORLD_HEIGHT;
-        let mut colors = Vec::with_capacity((width * height) as usize);
-        for y in 0..height {
-            for x in 0..width {
-                colors.push(blend_color(&sites, x, y, phase));
-            }
+        let _ = Rng::from_seed(seed ^ 0xB10E_5EED_1234_5678);
+        Self { seed }
+    }
+
+    fn site(&self, cx: i32, cy: i32) -> Site {
+        let h = hash_cell(cx, cy, self.seed);
+        let fx = (h & 0xffff) as f64 / 65535.0;
+        let fy = ((h >> 16) & 0xffff) as f64 / 65535.0;
+        let biome = Biome::ALL[((h >> 32) % BIOME_COUNT as u64) as usize];
+        Site {
+            x: (f64::from(cx) + 0.16 + 0.68 * fx) * CELL_W,
+            y: (f64::from(cy) + 0.16 + 0.68 * fy) * CELL_H,
+            biome,
         }
-        Self {
-            seed,
-            width,
-            height,
-            sites,
-            colors,
-            phase,
-        }
-    }
-
-    pub fn width(&self) -> i32 {
-        self.width
-    }
-
-    pub fn height(&self) -> i32 {
-        self.height
-    }
-
-    pub fn in_bounds(&self, x: i32, y: i32) -> bool {
-        x >= 0 && y >= 0 && x < self.width && y < self.height
     }
 
     pub fn color_at(&self, x: i32, y: i32) -> [u8; 3] {
-        let x = x.clamp(0, self.width - 1);
-        let y = y.clamp(0, self.height - 1);
-        self.colors[(y * self.width + x) as usize]
+        self.blend_at(f64::from(x), f64::from(y))
+    }
+
+    fn blend_at(&self, x: f64, y: f64) -> [u8; 3] {
+        let cx = (x / CELL_W).floor() as i32;
+        let cy = (y / CELL_H).floor() as i32;
+        let mut total = 0.0;
+        let mut red = 0.0;
+        let mut green = 0.0;
+        let mut blue = 0.0;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let site = self.site(cx + ox, cy + oy);
+                let dx = x - site.x;
+                let dy = (y - site.y) * 1.15;
+                let d2 = dx * dx + dy * dy + 18.0;
+                let weight = 1.0 / (d2 * d2);
+                let (base, _, _) = site.biome.palette();
+                red += f64::from(base[0]) * weight;
+                green += f64::from(base[1]) * weight;
+                blue += f64::from(base[2]) * weight;
+                total += weight;
+            }
+        }
+        let inv = 1.0 / total.max(f64::EPSILON);
+        [
+            (red * inv).round().clamp(0.0, 255.0) as u8,
+            (green * inv).round().clamp(0.0, 255.0) as u8,
+            (blue * inv).round().clamp(0.0, 255.0) as u8,
+        ]
     }
 
     /// Nearest biome site for a world position (used for the battle HUD).
     pub fn biome_at(&self, x: f64, y: f64) -> Biome {
-        let wx = warp_x(x, y, self.phase);
-        let wy = warp_y(x, y, self.phase);
-        self.sites
-            .iter()
-            .min_by(|a, b| {
-                let da = (wx - a.x).powi(2) + (wy - a.y).powi(2) * 1.2;
-                let db = (wx - b.x).powi(2) + (wy - b.y).powi(2) * 1.2;
-                da.total_cmp(&db)
-            })
-            .map_or(Biome::Meadow, |site| site.biome)
+        let cx = (x / CELL_W).floor() as i32;
+        let cy = (y / CELL_H).floor() as i32;
+        let mut best: Option<(f64, Biome)> = None;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let site = self.site(cx + ox, cy + oy);
+                let dx = x - site.x;
+                let dy = (y - site.y) * 1.15;
+                let dist2 = dx * dx + dy * dy;
+                if best.is_none_or(|(best_dist, _)| dist2 < best_dist) {
+                    best = Some((dist2, site.biome));
+                }
+            }
+        }
+        best.map_or(Biome::Meadow, |(_, biome)| biome)
     }
 
-    /// Dominant biome at a world pixel, useful for tests and decor scattering.
     pub fn dominant_at(&self, x: i32, y: i32) -> Biome {
         self.biome_at(f64::from(x), f64::from(y))
     }
-
-    pub fn present_biomes(&self) -> Vec<Biome> {
-        let mut seen = [false; BIOME_COUNT];
-        for site in &self.sites {
-            seen[site.biome.index()] = true;
-        }
-        Biome::ALL
-            .into_iter()
-            .filter(|biome| seen[biome.index()])
-            .collect()
-    }
 }
 
-fn build_sites(rng: &mut Rng) -> Vec<Site> {
-    let mut biomes: Vec<Biome> = Vec::with_capacity(SITE_COUNT);
-    // Guarantee every biome exists, then fill the remaining regions randomly.
-    for biome in Biome::ALL {
-        biomes.push(biome);
-    }
-    while biomes.len() < SITE_COUNT {
-        let pick = rng.range(BIOME_COUNT as u64) as usize;
-        biomes.push(Biome::ALL[pick]);
-    }
-    // Fisher-Yates shuffle so no biome is always trapped in one corner.
-    for index in (1..biomes.len()).rev() {
-        let swap = rng.range(index as u64 + 1) as usize;
-        biomes.swap(index, swap);
-    }
-
-    let cell_w = f64::from(WORLD_WIDTH) / f64::from(SITE_COLS);
-    let cell_h = f64::from(WORLD_HEIGHT) / f64::from(SITE_ROWS);
-    let mut sites = Vec::with_capacity(SITE_COUNT);
-    let mut cursor = 0;
-    for row in 0..SITE_ROWS {
-        for col in 0..SITE_COLS {
-            let jitter_x = (0.15 + fraction(rng.next_u64()) * 0.7) * cell_w;
-            let jitter_y = (0.15 + fraction(rng.next_u64()) * 0.7) * cell_h;
-            sites.push(Site {
-                x: f64::from(col) * cell_w + jitter_x,
-                y: f64::from(row) * cell_h + jitter_y,
-                biome: biomes[cursor],
-            });
-            cursor += 1;
-        }
-    }
-    sites
-}
-
-fn fraction(value: u64) -> f64 {
-    (value >> 11) as f64 / ((1_u64 << 53) as f64)
-}
-
-fn warp_x(x: f64, y: f64, phase: f64) -> f64 {
-    x + (y * 0.085 + phase).sin() * 4.5 + (x * 0.041 + phase * 0.7).cos() * 2.2
-}
-
-fn warp_y(x: f64, y: f64, phase: f64) -> f64 {
-    y + (x * 0.075 + phase * 1.3).cos() * 4.0 + (y * 0.047 + phase * 0.5).sin() * 2.0
-}
-
-fn blend_color(sites: &[Site], x: i32, y: i32, phase: f64) -> [u8; 3] {
-    let wx = warp_x(f64::from(x), f64::from(y), phase);
-    let wy = warp_y(f64::from(x), f64::from(y), phase);
-    let mut total = 0.0;
-    let mut red = 0.0;
-    let mut green = 0.0;
-    let mut blue = 0.0;
-    for site in sites {
-        let dx = wx - site.x;
-        let dy = (wy - site.y) * 1.15;
-        let d2 = dx * dx + dy * dy + 14.0;
-        // Smooth inverse-distance falloff: nearby biomes bleed into each other.
-        let weight = 1.0 / d2.powf(1.35);
-        let (base, _, _) = site.biome.palette();
-        red += f64::from(base[0]) * weight;
-        green += f64::from(base[1]) * weight;
-        blue += f64::from(base[2]) * weight;
-        total += weight;
-    }
-    let inv = 1.0 / total.max(f64::EPSILON);
-    [
-        (red * inv).round().clamp(0.0, 255.0) as u8,
-        (green * inv).round().clamp(0.0, 255.0) as u8,
-        (blue * inv).round().clamp(0.0, 255.0) as u8,
-    ]
+fn hash_cell(cx: i32, cy: i32, seed: u64) -> u64 {
+    let mut value = seed
+        ^ (cx as i64 as u64).wrapping_mul(0x9E37_79B1_85EB_CA87)
+        ^ (cy as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
 }
 
 #[cfg(test)]
@@ -247,52 +179,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generation_is_deterministic() {
+    fn generation_is_deterministic_far_from_origin() {
         let a = BiomeMap::generate(77);
         let b = BiomeMap::generate(77);
-        assert_eq!(a, b);
         let c = BiomeMap::generate(78);
-        assert_ne!(a.color_at(10, 10), c.color_at(10, 10));
-    }
-
-    #[test]
-    fn every_biome_is_present() {
-        for seed in 1..=8 {
-            let map = BiomeMap::generate(seed);
-            assert_eq!(map.present_biomes().len(), BIOME_COUNT);
+        for (x, y) in [(0, 0), (512, -301), (-900, 777), (40_000, -30_000)] {
+            assert_eq!(a.color_at(x, y), b.color_at(x, y));
+            assert_eq!(
+                a.biome_at(f64::from(x), f64::from(y)),
+                b.biome_at(f64::from(x), f64::from(y))
+            );
         }
+        assert_ne!(a.color_at(120, -80), c.color_at(120, -80));
     }
 
     #[test]
-    fn adjacent_pixels_blend_smoothly() {
-        let map = BiomeMap::generate(1234);
-        let mut max_delta = 0;
-        let mut total_delta = 0_u64;
-        let mut samples = 0_u64;
-        for y in (0..map.height()).step_by(3) {
-            for x in 0..map.width() - 1 {
-                let a = map.color_at(x, y);
-                let b = map.color_at(x + 1, y);
-                let delta = (i32::from(a[0]) - i32::from(b[0]))
-                    .abs()
-                    .max((i32::from(a[1]) - i32::from(b[1])).abs())
-                    .max((i32::from(a[2]) - i32::from(b[2])).abs());
-                max_delta = max_delta.max(delta);
-                total_delta += delta as u64;
-                samples += 1;
+    fn every_biome_is_present_in_the_endless_world() {
+        let map = BiomeMap::generate(123);
+        let mut seen = [false; BIOME_COUNT];
+        for cy in -20..20 {
+            for cx in -20..20 {
+                let x = f64::from(cx) * CELL_W + 11.0;
+                let y = f64::from(cy) * CELL_H + 7.0;
+                seen[map.biome_at(x, y).index()] = true;
             }
         }
-        let average = total_delta as f64 / samples as f64;
-        assert!(average < 12.0, "average neighbor color delta {average}");
-        assert!(max_delta < 45, "abrupt transition delta {max_delta}");
+        assert!(
+            seen.iter().all(|present| *present),
+            "missing biomes: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn adjacent_pixels_blend_smoothly_everywhere() {
+        let map = BiomeMap::generate(1234);
+        for (origin_x, origin_y) in [(0, 0), (500, -300), (-800, 700), (30_000, 25_000)] {
+            let mut max_delta = 0;
+            let mut total_delta = 0_u64;
+            let mut samples = 0_u64;
+            for y in origin_y..origin_y + 90 {
+                for x in origin_x..origin_x + 90 {
+                    let a = map.color_at(x, y);
+                    let b = map.color_at(x + 1, y);
+                    let delta = (i32::from(a[0]) - i32::from(b[0]))
+                        .abs()
+                        .max((i32::from(a[1]) - i32::from(b[1])).abs())
+                        .max((i32::from(a[2]) - i32::from(b[2])).abs());
+                    max_delta = max_delta.max(delta);
+                    total_delta += delta as u64;
+                    samples += 1;
+                }
+            }
+            let average = total_delta as f64 / samples as f64;
+            assert!(
+                average < 9.0,
+                "average neighbor delta {average} near {origin_x},{origin_y}"
+            );
+            assert!(
+                max_delta < 40,
+                "abrupt transition {max_delta} near {origin_x},{origin_y}"
+            );
+        }
     }
 
     #[test]
     fn biome_names_cover_distinct_regions() {
-        let map = BiomeMap::generate(9);
         let names: std::collections::HashSet<&str> =
             Biome::ALL.iter().map(|biome| biome.name()).collect();
         assert_eq!(names.len(), BIOME_COUNT);
-        assert!(map.biome_at(10.0, 10.0).name().len() > 1);
     }
 }

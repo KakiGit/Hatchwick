@@ -4,7 +4,7 @@
 //! motifs come from its generated appearance data. Compact layouts sample the
 //! same art down to 5x5 so even a 50x13 terminal shows different item shapes.
 
-use crate::game::items::{Appearance, ItemKind};
+use crate::game::items::{Appearance, ItemKind, Rarity};
 
 use super::pixel::{PixelCanvas, Rgb};
 
@@ -30,6 +30,15 @@ pub const ITEM_PALETTE: [[u8; 3]; 16] = [
 
 const OUTLINE: Rgb = Rgb::hex(0x4A3B5C);
 const HIGHLIGHT: Rgb = Rgb::hex(0xFFFDF8);
+
+pub fn rarity_color(rarity: Rarity) -> Rgb {
+    match rarity {
+        Rarity::Common => Rgb::hex(0xFFB7D5),
+        Rarity::Rare => Rgb::hex(0x8FD8FF),
+        Rarity::Epic => Rgb::hex(0xC59BFF),
+        Rarity::Legendary => Rgb::hex(0xFFD86B),
+    }
+}
 
 pub fn color(index: u8) -> Rgb {
     let c = ITEM_PALETTE[index as usize % ITEM_PALETTE.len()];

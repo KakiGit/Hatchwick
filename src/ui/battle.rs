@@ -4,13 +4,13 @@ use crate::app::App;
 use crate::game::battle::{
     Battle, BattleState, Enemy, EnemyKind, Particle, ParticleKind, Pickup, Projectile,
 };
-use crate::game::biome::BiomeMap;
-use crate::game::items::ItemKind;
+use crate::game::biome::{Biome, BiomeMap};
+use crate::game::items::{DEPOT_SLOTS, ItemKind, Rarity};
 
 use super::item_art;
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::{
-    BAR_BG, BAR_GOLD, BAR_INK, BAR_MUTED, Canvas, EDGE, INK, PAPER, clipped, colors_enabled,
+    BAR_BG, BAR_GOLD, BAR_INK, BAR_MUTED, Canvas, INK, PAPER, clipped, colors_enabled,
     draw_footer_line, draw_panel,
 };
 
@@ -40,24 +40,13 @@ pub(crate) fn draw_battle(canvas: &mut Canvas, app: &App, color: bool) {
     let pixel_h = scene_rows * 2;
     let color_enabled = colors_enabled();
     let mut pixels = PixelCanvas::new(w, pixel_h, Rgb::hex(0x241B38));
-    let cam_x = (battle.player_x - f64::from(w) / 2.0)
-        .clamp(0.0, (f64::from(battle.map.width()) - f64::from(w)).max(0.0))
-        .floor();
-    let cam_y = (battle.player_y - f64::from(pixel_h) / 2.0)
-        .clamp(
-            0.0,
-            (f64::from(battle.map.height()) - f64::from(pixel_h)).max(0.0),
-        )
-        .floor();
+    // Continuous camera with no world bounds: the companion stays fixed at
+    // the centre of the screen while the endless map pans around it.
+    let cam_x = battle.player_x - f64::from(w) / 2.0;
+    let cam_y = battle.player_y - f64::from(pixel_h) / 2.0;
 
-    draw_terrain(
-        &mut pixels,
-        &battle.map,
-        cam_x as i32,
-        cam_y as i32,
-        w,
-        pixel_h,
-    );
+    draw_terrain(&mut pixels, &battle.map, cam_x, cam_y, w, pixel_h);
+    draw_biome_decor(&mut pixels, &battle.map, cam_x, cam_y, w, pixel_h);
     for pickup in &battle.pickups {
         draw_pickup(&mut pixels, pickup, cam_x, cam_y);
     }
@@ -102,15 +91,15 @@ pub(crate) fn draw_battle(canvas: &mut Canvas, app: &App, color: bool) {
 fn draw_terrain(
     pixels: &mut PixelCanvas,
     map: &BiomeMap,
-    cam_x: i32,
-    cam_y: i32,
+    cam_x: f64,
+    cam_y: f64,
     width: i32,
     height: i32,
 ) {
     for sy in 0..height {
         for sx in 0..width {
-            let wx = cam_x + sx;
-            let wy = cam_y + sy;
+            let wx = (cam_x + f64::from(sx)).floor() as i32;
+            let wy = (cam_y + f64::from(sy)).floor() as i32;
             let color = map.color_at(wx, wy);
             let mut rgb = Rgb::new(color[0], color[1], color[2]);
             let h = hash2(wx, wy);
@@ -125,6 +114,82 @@ fn draw_terrain(
                 rgb = Rgb::new(accent[0], accent[1], accent[2]);
             }
             pixels.set(sx, sy, rgb);
+        }
+    }
+}
+
+fn draw_biome_decor(
+    pixels: &mut PixelCanvas,
+    map: &BiomeMap,
+    cam_x: f64,
+    cam_y: f64,
+    width: i32,
+    height: i32,
+) {
+    const GRID_X: f64 = 11.0;
+    const GRID_Y: f64 = 9.0;
+    let gx0 = ((cam_x / GRID_X).floor() as i32) - 1;
+    let gy0 = ((cam_y / GRID_Y).floor() as i32) - 1;
+    let gx1 = ((cam_x + f64::from(width)) / GRID_X).ceil() as i32 + 1;
+    let gy1 = ((cam_y + f64::from(height)) / GRID_Y).ceil() as i32 + 1;
+    for gy in gy0..=gy1 {
+        for gx in gx0..=gx1 {
+            let h = hash2(gx, gy);
+            if h.is_multiple_of(5) {
+                continue;
+            }
+            let jx = f64::from(h & 7) / 7.0;
+            let jy = f64::from((h >> 3) & 7) / 7.0;
+            let wx = (f64::from(gx) + jx) * GRID_X;
+            let wy = (f64::from(gy) + jy) * GRID_Y;
+            let sx = (wx - cam_x).round() as i32;
+            let sy = (wy - cam_y).round() as i32;
+            if sx < -3 || sy < -3 || sx > width + 3 || sy > height + 3 {
+                continue;
+            }
+            let biome = map.biome_at(wx, wy);
+            let (_, shade, accent) = biome.palette();
+            let accent = Rgb::new(accent[0], accent[1], accent[2]);
+            let shade = Rgb::new(shade[0], shade[1], shade[2]);
+            match biome {
+                Biome::Meadow | Biome::Forest | Biome::Autumn => {
+                    if h.is_multiple_of(3) {
+                        pixels.set(sx, sy, Rgb::hex(0xFFF6D8));
+                        pixels.set(sx + 1, sy, accent);
+                        pixels.set(sx - 1, sy, accent);
+                        pixels.set(sx, sy + 1, accent);
+                        pixels.set(sx, sy - 1, accent);
+                    } else {
+                        pixels.blend(sx, sy, shade, 0.9);
+                        pixels.blend(sx + 1, sy - 1, shade, 0.75);
+                        pixels.blend(sx - 1, sy + 1, shade, 0.75);
+                    }
+                }
+                Biome::Beach | Biome::Desert => {
+                    pixels.set(sx, sy, accent);
+                    pixels.blend(sx + 1, sy, Rgb::hex(0xFFFDF8), 0.8);
+                    pixels.blend(sx - 1, sy + 1, shade, 0.8);
+                }
+                Biome::Snow => {
+                    pixels.set(sx, sy, Rgb::hex(0xFFFDF8));
+                    pixels.blend(sx + 1, sy, accent, 0.85);
+                    pixels.blend(sx - 1, sy, accent, 0.85);
+                    pixels.blend(sx, sy + 1, accent, 0.85);
+                    pixels.blend(sx, sy - 1, accent, 0.85);
+                }
+                Biome::Swamp => {
+                    pixels.blend(sx, sy, shade.shade(0.85), 0.9);
+                    pixels.blend(sx + 1, sy, shade.shade(0.85), 0.85);
+                    pixels.set(sx, sy - 1, accent);
+                }
+                Biome::Crystal => {
+                    pixels.set(sx, sy, accent);
+                    pixels.blend(sx + 1, sy, accent, 0.7);
+                    pixels.blend(sx - 1, sy, accent, 0.7);
+                    pixels.blend(sx, sy - 1, Rgb::hex(0xFFFDF8), 0.85);
+                    pixels.blend(sx, sy + 1, accent, 0.55);
+                }
+            }
         }
     }
 }
@@ -347,38 +412,59 @@ fn draw_hud(canvas: &mut Canvas, battle: &Battle) {
 fn draw_result(canvas: &mut Canvas, app: &App, battle: &Battle) {
     let w = canvas.width();
     let h = canvas.height();
+    let scene_top = 1;
+    let scene_rows = (h - 2).max(1);
+    let pixel_h = scene_rows * 2;
     let victory = battle.state == BattleState::Victory;
+    let loot = &app.battle_loot;
+    let max_rarity = loot
+        .iter()
+        .map(|item| item.rarity)
+        .max()
+        .unwrap_or(Rarity::Common);
+    let accent_rgb = item_art::rarity_color(max_rarity);
+    let accent = accent_rgb.color();
+
+    let box_width = (w - 4).clamp(44, 72);
+    let inner_w = (box_width - 4).max(1) as usize;
+    let compact = w < 64;
     let mut rows: Vec<(String, bool, C)> = Vec::new();
-    rows.push((
-        if victory {
-            "DELVE VICTORY!".to_string()
+    let mut title = if victory {
+        "DELVE VICTORY!".to_string()
+    } else {
+        "DELVE FAILED".to_string()
+    };
+    if !loot.is_empty() && max_rarity >= Rarity::Epic {
+        let star = if max_rarity == Rarity::Legendary {
+            "✦"
         } else {
-            "DELVE FAILED".to_string()
-        },
-        true,
-        if victory { rgb_green() } else { rgb_pink() },
-    ));
+            "★"
+        };
+        title = format!("{star} {title} {star}");
+    }
+    rows.push((title, true, if victory { rgb_green() } else { rgb_pink() }));
     rows.push((
         format!(
-            "Time {:.0}s  ·  Kills {}  ·  Dealt {:.0}",
+            "Time {:.0}s · Kills {} · Dealt {:.0}",
             battle.time, battle.kills, battle.damage_dealt
         ),
         false,
         INK,
     ));
-    if app.battle_loot.is_empty() {
-        let text = if victory && app.game().depot().item_count() >= crate::game::items::DEPOT_SLOTS
-        {
-            "Depot is full! Discard gear to make room.".to_string()
+    if loot.is_empty() {
+        let text = if victory && app.game().depot().item_count() >= DEPOT_SLOTS {
+            "Depot is full! Discard gear to make room."
         } else if victory {
-            "No loot found this time.".to_string()
+            "No loot found this time."
         } else {
-            "No loot this run. Rest and try again.".to_string()
+            "No loot this run. Rest and try again."
         };
-        rows.push((text, false, INK));
+        rows.push((text.to_string(), false, INK));
     } else {
-        rows.push(("Found in the Delve:".to_string(), true, INK));
-        for item in &app.battle_loot {
+        if !compact {
+            rows.push(("Found in the Delve:".to_string(), true, INK));
+        }
+        for item in loot {
             rows.push((
                 format!(
                     "{} — {} {}",
@@ -387,18 +473,17 @@ fn draw_result(canvas: &mut Canvas, app: &App, battle: &Battle) {
                     item.kind.label()
                 ),
                 false,
-                INK,
+                rarity_text(item.rarity),
             ));
         }
     }
-    rows.push((
-        "Gear added to your Depot. Press Enter/Esc.".to_string(),
-        false,
-        rgb_pink(),
-    ));
-
-    let box_width = (w - 6).clamp(40, 74);
-    let inner_w = (box_width - 4).max(1) as usize;
+    if !compact {
+        rows.push((
+            "Gear added to your Depot. Press Enter/Esc.".to_string(),
+            false,
+            rgb_pink(),
+        ));
+    }
     let wrapped: Vec<(String, bool, C)> = rows
         .into_iter()
         .flat_map(|(text, bold, color)| {
@@ -407,17 +492,280 @@ fn draw_result(canvas: &mut Canvas, app: &App, battle: &Battle) {
                 .map(move |line| (line, bold, color))
         })
         .collect();
-    let max_height = (h - 4).max(5);
-    let box_height = (wrapped.len() as i32 + 2).min(max_height);
-    let x = (w - box_width) / 2;
-    let y = ((h - box_height) / 2).max(1);
-    draw_panel(canvas, x, y, box_width, box_height, PAPER, EDGE);
-    for (row, (text, bold, fg)) in (y + 1..).zip(wrapped) {
-        if row >= y + box_height - 1 {
+    let panel_height = (wrapped.len() as i32 + 2).min((h - 4).max(5));
+    let panel_x = (w - box_width) / 2;
+    let panel_y = h - 1 - panel_height;
+    let avail_px = ((panel_y - scene_top) * 2).max(0);
+    let age = app.battle_result_age;
+
+    let mut pixels = PixelCanvas::new(w, pixel_h, Rgb::hex(0x130F26));
+    draw_celebration_background(&mut pixels, w, pixel_h, age, accent_rgb);
+    if !loot.is_empty() && avail_px >= 8 {
+        let icon_scale = if avail_px >= 20 && panel_height <= 9 {
+            2
+        } else {
+            1
+        };
+        let count = loot.len() as f64;
+        let spacing = if loot.len() <= 1 {
+            0
+        } else {
+            ((w as f64).min(96.0) * 0.34).round() as i32
+        };
+        let base_cx = w / 2;
+        let icon_px = 9 * icon_scale;
+        let rest_cy = (avail_px / 2)
+            .max(icon_px / 2 + 1)
+            .min((avail_px - icon_px / 2 - 1).max(icon_px / 2 + 1));
+        for (index, item) in loot.iter().enumerate() {
+            let cx = base_cx
+                + ((index as f64 - (count - 1.0) * 0.5) * f64::from(spacing)).round() as i32;
+            let delay = index as f64 * 0.18;
+            let drop_time = 0.65;
+            let t = ((age - delay) / drop_time).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let mut cy_f = -(icon_px as f64) + (rest_cy as f64 + icon_px as f64) * eased;
+            if t >= 1.0 {
+                let since = (age - delay - drop_time).max(0.0);
+                cy_f = rest_cy as f64 - (since * 9.0).sin() * 2.4 * (-since * 5.0).exp();
+            }
+            let cy = cy_f.round() as i32;
+            draw_loot_beam(&mut pixels, &item.rarity, cx, cy, icon_px, age, index);
+            if t >= 1.0 {
+                draw_landing_shockwave(
+                    &mut pixels,
+                    cx,
+                    rest_cy,
+                    icon_px,
+                    item.rarity,
+                    age - delay - drop_time,
+                );
+            }
+            item_art::draw_icon_centered(
+                &mut pixels,
+                &item.appearance,
+                item.kind,
+                cx,
+                cy,
+                9,
+                icon_scale,
+            );
+            draw_item_sparkles(&mut pixels, cx, cy, icon_px, item.rarity, age, index);
+        }
+    }
+    draw_celebration_particles(&mut pixels, w, pixel_h, age, max_rarity, loot.len());
+    pixels.blit(canvas, 0, scene_top);
+
+    draw_panel(
+        canvas,
+        panel_x,
+        panel_y,
+        box_width,
+        panel_height,
+        PAPER,
+        accent,
+    );
+    for (row, (text, bold, fg)) in (panel_y + 1..).zip(wrapped) {
+        if row >= panel_y + panel_height - 1 {
             break;
         }
         let clipped_text = clipped(&text, inner_w);
-        canvas.text_on(x + 2, row, &clipped_text, fg, PAPER, bold);
+        canvas.text_on(panel_x + 2, row, &clipped_text, fg, PAPER, bold);
+    }
+}
+
+fn draw_celebration_background(
+    pixels: &mut PixelCanvas,
+    width: i32,
+    height: i32,
+    age: f64,
+    accent: Rgb,
+) {
+    let top = Rgb::hex(0x130F26);
+    let bottom = Rgb::hex(0x251A3F);
+    for y in 0..height {
+        let t = f64::from(y) / f64::from(height.max(1) - 1);
+        pixels.fill_rect(0, y, width, 1, top.lerp(bottom, t));
+    }
+    pixels.ellipse_blend(
+        width / 2,
+        height / 2,
+        (width / 3).max(10),
+        (height / 2).max(6),
+        accent,
+        0.07,
+    );
+    let stars = (width / 3).max(10);
+    for index in 0..stars {
+        let x = (hash2(index, 801) % width.max(1) as u32) as i32;
+        let y = (hash2(index, 809) % height.max(1) as u32) as i32;
+        let phase = f64::from(hash2(index, 811) % 1000) / 1000.0 * std::f64::consts::TAU;
+        let twinkle = 0.5 + 0.5 * (age * 2.4 + phase).sin();
+        pixels.blend(x, y, Rgb::hex(0xFFF6D8), 0.12 + 0.30 * twinkle);
+    }
+}
+
+fn draw_loot_beam(
+    pixels: &mut PixelCanvas,
+    rarity: &Rarity,
+    cx: i32,
+    cy: i32,
+    icon_px: i32,
+    age: f64,
+    index: usize,
+) {
+    let color = item_art::rarity_color(*rarity);
+    let width = match rarity {
+        Rarity::Common => 3,
+        Rarity::Rare => 5,
+        Rarity::Epic => 8,
+        Rarity::Legendary => 11,
+    };
+    let pulse = 0.5 + 0.5 * (age * 4.2 + index as f64 * 1.7).sin();
+    let height = pixels.height();
+    pixels.blend_rect(cx - width / 2, 0, width, height, color, 0.10 + 0.14 * pulse);
+    pixels.blend_rect(cx - 1, 0, 2, height, WHITE, 0.05 + 0.08 * pulse);
+    pixels.circle_blend(cx, cy, icon_px / 2 + 4, color, 0.16 + 0.10 * pulse);
+    if matches!(rarity, Rarity::Epic | Rarity::Legendary) {
+        let rays = if *rarity == Rarity::Legendary { 12 } else { 8 };
+        let ray_len = if *rarity == Rarity::Legendary { 16 } else { 11 };
+        for ray in 0..rays {
+            let angle = age * 1.5 + ray as f64 * std::f64::consts::TAU / rays as f64;
+            let ray_color = if *rarity == Rarity::Legendary && ray % 2 == 0 {
+                item_art::color((ray as u8 + (age * 4.0) as u8) % 16)
+            } else {
+                color
+            };
+            for step in 0..ray_len {
+                let dist = icon_px as f64 * 0.55 + f64::from(step);
+                let x = cx + (angle.cos() * dist).round() as i32;
+                let y = cy + (angle.sin() * dist * 0.72).round() as i32;
+                let alpha = (1.0 - f64::from(step) / f64::from(ray_len)) * (0.45 + 0.35 * pulse);
+                pixels.blend(x, y, ray_color, alpha);
+            }
+        }
+    }
+}
+
+fn draw_landing_shockwave(
+    pixels: &mut PixelCanvas,
+    cx: i32,
+    cy: i32,
+    icon_px: i32,
+    rarity: Rarity,
+    since: f64,
+) {
+    if !(0.0..0.65).contains(&since) {
+        return;
+    }
+    let progress = since / 0.65;
+    let radius = icon_px / 2 + 3 + (progress * 20.0) as i32;
+    let color = if rarity == Rarity::Legendary {
+        Rgb::hex(0xFFF1A8)
+    } else {
+        item_art::rarity_color(rarity)
+    };
+    let alpha = (1.0 - progress) * 0.9;
+    let steps = 28;
+    for step in 0..steps {
+        let angle = f64::from(step) / f64::from(steps) * std::f64::consts::TAU;
+        let x = cx + (angle.cos() * f64::from(radius)).round() as i32;
+        let y = cy + (angle.sin() * f64::from(radius) * 0.72).round() as i32;
+        pixels.blend(x, y, color, alpha);
+        if matches!(rarity, Rarity::Epic | Rarity::Legendary) {
+            pixels.blend(x + 1, y, color, alpha * 0.5);
+        }
+    }
+    if since < 0.12 {
+        pixels.blend_rect(
+            cx - icon_px,
+            cy - icon_px / 2,
+            icon_px * 2,
+            icon_px,
+            WHITE,
+            0.22 * (1.0 - since / 0.12),
+        );
+    }
+}
+
+fn draw_item_sparkles(
+    pixels: &mut PixelCanvas,
+    cx: i32,
+    cy: i32,
+    icon_px: i32,
+    rarity: Rarity,
+    age: f64,
+    index: usize,
+) {
+    let count = match rarity {
+        Rarity::Common => 2,
+        Rarity::Rare => 4,
+        Rarity::Epic => 7,
+        Rarity::Legendary => 12,
+    };
+    let color = item_art::rarity_color(rarity);
+    for spark in 0..count {
+        let phase = age * 1.6 + spark as f64 * 1.7 + index as f64;
+        let radius = f64::from(icon_px) * 0.55 + 2.0 + f64::from((spark % 3) as u8) * 2.5;
+        let x = cx + (phase.cos() * radius).round() as i32;
+        let y = cy + (phase.sin() * radius * 0.72).round() as i32;
+        let twinkle = 0.5 + 0.5 * (age * 5.0 + spark as f64 * 2.1).sin();
+        let sparkle_color = if rarity == Rarity::Legendary && spark % 3 == 0 {
+            Rgb::hex(0xFFFDF8)
+        } else {
+            color
+        };
+        pixels.sparkle(x, y, sparkle_color, 1 + icon_px / 18, 0.45 + 0.5 * twinkle);
+    }
+}
+
+fn draw_celebration_particles(
+    pixels: &mut PixelCanvas,
+    width: i32,
+    height: i32,
+    age: f64,
+    max_rarity: Rarity,
+    loot_count: usize,
+) {
+    if loot_count == 0 {
+        return;
+    }
+    let count = match max_rarity {
+        Rarity::Common => 10,
+        Rarity::Rare => 26,
+        Rarity::Epic => 52,
+        Rarity::Legendary => 96,
+    };
+    for index in 0..count {
+        let h1 = hash2(index, 911);
+        let h2 = hash2(index, 919);
+        let speed = 5.0 + f64::from(h2 % 8);
+        let x = (h1 % width.max(1) as u32) as i32
+            + ((age * 2.2 + index as f64).sin() * 1.5).round() as i32;
+        let y = ((age * speed + f64::from(h2 % height.max(1) as u32)) % f64::from(height.max(1)))
+            as i32;
+        let color = if max_rarity == Rarity::Legendary {
+            item_art::color((index as u8).wrapping_add((age * 5.0) as u8) % 16)
+        } else if index % 4 == 0 {
+            WHITE
+        } else {
+            item_art::rarity_color(max_rarity)
+        };
+        let alpha = 0.55 + 0.35 * (age * 3.0 + index as f64).sin().abs();
+        pixels.blend(x, y, color, alpha);
+        if index % 3 == 0 {
+            pixels.blend(x + 1, y, color, alpha * 0.6);
+            pixels.blend(x, y + 1, color, alpha * 0.6);
+        }
+    }
+}
+
+fn rarity_text(rarity: Rarity) -> C {
+    match rarity {
+        Rarity::Common => rgb_pink(),
+        Rarity::Rare => rgb_blue(),
+        Rarity::Epic => rgb_purple(),
+        Rarity::Legendary => rgb_gold(),
     }
 }
 
@@ -460,5 +808,29 @@ fn rgb_pink() -> C {
         r: 0xC8,
         g: 0x5C,
         b: 0x7A,
+    }
+}
+
+fn rgb_blue() -> C {
+    C::Rgb {
+        r: 0x3E,
+        g: 0x6F,
+        b: 0xB8,
+    }
+}
+
+fn rgb_purple() -> C {
+    C::Rgb {
+        r: 0x7A,
+        g: 0x4C,
+        b: 0xB8,
+    }
+}
+
+fn rgb_gold() -> C {
+    C::Rgb {
+        r: 0xB8,
+        g: 0x86,
+        b: 0x20,
     }
 }

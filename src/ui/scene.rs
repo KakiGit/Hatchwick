@@ -809,6 +809,7 @@ fn draw_worn_gear(
         let cx = pet.center_x - half_w - (4.0 * sf).round() as i32 + sway;
         let cy = pet.base_top + (f64::from(pet.height) * 0.50) as i32 + bob;
         item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
+        worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 0.0);
     }
     if let Some(item) = game.depot().worn_item(1) {
         let icon_px = icon_size * s;
@@ -816,6 +817,7 @@ fn draw_worn_gear(
         let cx = pet.center_x;
         let cy = top + icon_px / 2;
         item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
+        worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 2.1);
     }
     if let Some(item) = game.depot().worn_item(2) {
         let sway = if reduce_motion {
@@ -826,6 +828,36 @@ fn draw_worn_gear(
         let cx = pet.center_x + half_w + (4.0 * sf).round() as i32 + sway;
         let cy = pet.base_top + (f64::from(pet.height) * 0.42) as i32 - bob;
         item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
+        worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 4.2);
+    }
+}
+
+fn worn_sparkles(
+    pixels: &mut PixelCanvas,
+    item: &crate::game::items::Item,
+    cx: i32,
+    cy: i32,
+    icon_px: i32,
+    ambient_t: f64,
+    phase: f64,
+) {
+    use crate::game::items::Rarity;
+    if !matches!(item.rarity, Rarity::Epic | Rarity::Legendary) {
+        return;
+    }
+    let color = item_art::rarity_color(item.rarity);
+    let count = if item.rarity == Rarity::Legendary {
+        5
+    } else {
+        3
+    };
+    for index in 0..count {
+        let angle = ambient_t * 1.8 + phase + index as f64 * TAU / f64::from(count);
+        let radius = f64::from(icon_px) * 0.62 + 1.5;
+        let x = cx + (angle.cos() * radius).round() as i32;
+        let y = cy + (angle.sin() * radius * 0.8).round() as i32;
+        let twinkle = 0.5 + 0.5 * (ambient_t * 5.0 + index as f64 * 2.0 + phase).sin();
+        pixels.sparkle(x, y, color, 1, 0.35 + 0.5 * twinkle);
     }
 }
 

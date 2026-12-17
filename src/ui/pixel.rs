@@ -93,6 +93,10 @@ impl PixelCanvas {
         self.width
     }
 
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
     pub fn get(&self, x: i32, y: i32) -> Option<Rgb> {
         self.index(x, y).map(|idx| self.pixels[idx])
     }
@@ -114,6 +118,14 @@ impl PixelCanvas {
         for row in y..y + height {
             for col in x..x + width {
                 self.set(col, row, color);
+            }
+        }
+    }
+
+    pub fn blend_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Rgb, amount: f64) {
+        for row in y..y + height {
+            for col in x..x + width {
+                self.blend(col, row, color, amount);
             }
         }
     }

@@ -5,6 +5,7 @@ mod item_art;
 mod pixel;
 mod scene;
 mod sprites;
+mod studio;
 
 pub use canvas::{Canvas, Cell};
 
@@ -68,7 +69,10 @@ const HELP_ROWS: &[(&str, bool)] = &[
         false,
     ),
     (" [8] Pet        raises bond and a little happiness", false),
-    (" [B] Battle Delve  [D] Depot arrange  [E] Wear gear", false),
+    (
+        " [B] Battle Delve  [D] Depot  [E] Wear  [V] 3D Studio",
+        false,
+    ),
     ("LIFE", true),
     (
         " Egg 1m > Baby 10m > Child 1h > Teen 4h > Adult 24h > Elder 48h",
@@ -101,7 +105,7 @@ const COMPACT_HELP_ROWS: &[(&str, bool)] = &[
     ("CARE", true),
     (" 1 Meal  2 Treat  3 Play  4 Clean", false),
     (" 5 Sleep  6 Medicine  7 Train  8 Pet", false),
-    (" [B] Battle  [D] Depot  [E] Wear", false),
+    (" [B] Battle  [D] Depot  [E] Wear  [V] 3D", false),
     ("LIFE", true),
     (" Egg>Baby>Child>Teen>Adult>Elder (48h)", false),
     (" Neglect causes illness and care mistakes.", false),
@@ -149,6 +153,7 @@ pub fn render(app: &App, width: u16, height: u16) -> Canvas {
         Mode::Battle => battle::draw_battle(&mut canvas, app, color),
         Mode::Recover => draw_recover(&mut canvas, app),
         Mode::Dead => draw_dead(&mut canvas, app, color),
+        Mode::Studio => studio::draw_studio(&mut canvas, app, color),
     }
     canvas
 }
@@ -178,6 +183,7 @@ fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool) {
         Mode::Recover => draw_recover(canvas, app),
         Mode::Help => draw_help(canvas),
         Mode::ConfirmBattle => draw_main(canvas, app, color),
+        Mode::Studio => studio::draw_studio(canvas, app, color),
         _ => draw_main(canvas, app, color),
     }
 }
@@ -411,7 +417,7 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool) {
         draw_hint_bar(
             canvas,
             y,
-            "[H] Help [B] Battle [D] Depot [S] Save [Q] Quit",
+            "[H] Help [B] Battle [D] Depot [V] 3D [S] Save [Q] Quit",
             message,
         );
     }

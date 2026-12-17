@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
+use crate::engine::Camera;
 use crate::game::{DeathCause, Species, Stage};
 use crate::store::{LoadOutcome, Saved, Store};
 
@@ -696,4 +697,99 @@ fn battle_result_age_advances_for_loot_animation() {
     assert!(first > 0.0);
     app.tick(0.2, 100);
     assert!(app.battle_result_age > first);
+}
+
+fn mouse(kind: crossterm::event::MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn studio_opens_from_hearth_and_mouse_drag_orbits_the_camera() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('v'), 100);
+    assert_eq!(app.mode(), Mode::Studio);
+
+    let start_yaw = app.studio.camera.yaw;
+    let start_distance = app.studio.camera.distance;
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            10,
+            10,
+        ),
+        80,
+        24,
+        100,
+    );
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Drag(MouseButton::Left),
+            40,
+            16,
+        ),
+        80,
+        24,
+        100,
+    );
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Up(MouseButton::Left),
+            40,
+            16,
+        ),
+        80,
+        24,
+        100,
+    );
+    assert!(app.studio.camera.yaw < start_yaw);
+    app.handle_mouse(
+        mouse(crossterm::event::MouseEventKind::ScrollUp, 40, 16),
+        80,
+        24,
+        100,
+    );
+    assert!(app.studio.camera.distance < start_distance);
+
+    press(&mut app, KeyCode::Char('r'), 100);
+    assert!((app.studio.camera.yaw - Camera::default().yaw).abs() < 1e-6);
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.mode(), Mode::Active);
+}
+
+#[test]
+fn clicking_hearth_action_bars_applies_care_actions() {
+    let (_dir, store) = temp_store();
+    store.save(&child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    let before = app.game().satiety;
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            0,
+            0,
+        ),
+        80,
+        24,
+        100,
+    );
+    assert!(app.game().satiety > before);
+    let before_bond = app.game().bond;
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            79,
+            22,
+        ),
+        80,
+        24,
+        100,
+    );
+    assert!(app.game().bond > before_bond);
 }

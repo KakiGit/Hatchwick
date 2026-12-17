@@ -437,3 +437,26 @@ fn battle_renders_far_into_the_infinite_map() {
     assert!(compact.contains("DELVE"));
     assert!(!compact.contains("Terminal too small"));
 }
+
+#[test]
+fn studio_screen_shows_3d_view_and_mouse_controls() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('v'), 100);
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+    assert!(text.contains("HATCHWICK · 3D STUDIO"));
+    assert!(text.contains("Rotate"));
+    assert!(text.contains("Zoom"));
+    assert!(text.contains("[V] Back"));
+    let painted = canvas
+        .cells()
+        .iter()
+        .filter(|cell| cell.ch != ' ' && matches!(cell.bg, crossterm::style::Color::Rgb { .. }))
+        .count();
+    assert!(painted > 1_200, "expected the full 3D viewport");
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("3D STUDIO"));
+    assert!(!compact.contains("Terminal too small"));
+}

@@ -1,12 +1,15 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 use crate::game::battle::{Battle, BattleState};
 use crate::game::items::{DEPOT_COLS, DEPOT_ROWS, Item};
 use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span};
 use crate::store::{LoadOutcome, Saved, Store};
+use crate::studio::StudioState;
 
 pub(crate) const LOG_LIMIT: usize = 3;
 const AUTOSAVE_SECS: f64 = 30.0;
@@ -27,6 +30,7 @@ pub enum Mode {
     Battle,
     Recover,
     Dead,
+    Studio,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -233,6 +237,7 @@ pub struct App {
     pub(crate) depot_cursor: usize,
     pub(crate) depot_held: Option<usize>,
     pub(crate) depot_message: String,
+    pub(crate) studio: StudioState,
     battle_rewarded: bool,
     reliable_release: bool,
     holds: Holds,
@@ -266,6 +271,7 @@ impl App {
             depot_cursor: 0,
             depot_held: None,
             depot_message: String::new(),
+            studio: StudioState::new(),
             battle_rewarded: false,
             reliable_release: true,
             holds: Holds::default(),
@@ -390,7 +396,7 @@ impl App {
             self.holds.clear();
             self.mode = Mode::Active;
         }
-        if matches!(self.mode, Mode::ConfirmBattle | Mode::Depot) {
+        if matches!(self.mode, Mode::ConfirmBattle | Mode::Depot | Mode::Studio) {
             self.holds.clear();
             self.mode = Mode::Active;
         }
@@ -564,6 +570,71 @@ impl App {
             Mode::Battle => self.key_battle(key, now),
             Mode::Recover => self.key_recover(key, now),
             Mode::Dead => self.key_dead(key),
+            Mode::Studio => self.key_studio(key),
+        }
+    }
+
+    /// Handle mouse clicks, drags and wheel events.
+    ///
+    /// In the main screen the action rows are clickable; in the 3D Studio a
+    /// left-button drag orbits the camera and the wheel zooms.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent, width: u16, height: u16, now: u64) {
+        match self.mode {
+            Mode::Studio => {
+                self.studio.handle_mouse(mouse);
+            }
+            Mode::Active => {
+                if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                    self.click_action(mouse.column, mouse.row, width, height, now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn click_action(&mut self, column: u16, row: u16, width: u16, height: u16, now: u64) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let compact = width < 64 || height < 15;
+        let bottom_row = if compact { height - 1 } else { height - 2 };
+        let offset = if row == 0 {
+            0
+        } else if row == bottom_row {
+            4
+        } else {
+            return;
+        };
+        let column = u32::from(column.min(width - 1));
+        let width = u32::from(width);
+        let slot = (column * 4 / width).min(3) as usize;
+        match offset + slot {
+            0 => self.care(Action::Meal, now),
+            1 => self.care(Action::Treat, now),
+            2 => self.start_mini(),
+            3 => self.care(Action::Clean, now),
+            4 => self.care(Action::Sleep, now),
+            5 => self.care(Action::Medicine, now),
+            6 => self.care(Action::Train, now),
+            _ => self.care(Action::Pet, now),
+        }
+    }
+
+    fn key_studio(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('v' | 'V') | KeyCode::Enter => {
+                self.studio.reset_camera();
+                self.mode = Mode::Active;
+            }
+            KeyCode::Char('r' | 'R') => self.studio.reset_camera(),
+            KeyCode::Char('q' | 'Q') => self.open_confirm(),
+            KeyCode::Left | KeyCode::Char('a' | 'A') => self.studio.orbit_step(-0.18, 0.0),
+            KeyCode::Right | KeyCode::Char('d' | 'D') => self.studio.orbit_step(0.18, 0.0),
+            KeyCode::Up | KeyCode::Char('w' | 'W') => self.studio.orbit_step(0.0, -0.1),
+            KeyCode::Down | KeyCode::Char('s' | 'S') => self.studio.orbit_step(0.0, 0.1),
+            KeyCode::Char('+' | '=') => self.studio.zoom(1.0),
+            KeyCode::Char('-' | '_') => self.studio.zoom(-1.0),
+            _ => {}
         }
     }
 
@@ -620,6 +691,7 @@ impl App {
             '8' => self.care(Action::Pet, now),
             'b' => self.open_battle_confirm(),
             'd' | 'i' => self.open_depot(),
+            'v' => self.open_studio(),
             'h' | '?' => self.mode = Mode::Help,
             's' => self.manual_save(now),
             'q' => self.open_confirm(),
@@ -701,6 +773,12 @@ impl App {
         self.log(format!("{} fled the Delve.", self.game.name));
         self.autosave = 0.0;
         self.save_now(now);
+    }
+
+    fn open_studio(&mut self) {
+        self.holds.clear();
+        self.studio.reset_camera();
+        self.mode = Mode::Studio;
     }
 
     fn open_depot(&mut self) {

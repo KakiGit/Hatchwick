@@ -7,7 +7,7 @@ use std::time::Duration;
 use hatchwick::app::{App, Mode};
 use hatchwick::clock::{Delta, Ticker, seed_from_clock, unix_now};
 use hatchwick::store::Store;
-use hatchwick::terminal::Terminal;
+use hatchwick::terminal::{InputEvent, Terminal};
 
 const USAGE: &str = "\
 HATCHWICK - a cozy pixel companion that lives in your terminal
@@ -24,6 +24,7 @@ ENVIRONMENT:
     HATCHWICK_SAVE          Save file path when --save is not given
     XDG_DATA_HOME           Base for the default save location
     NO_COLOR                Disable colors
+    HATCHWICK_GPU=0         Force the CPU 3D renderer (default: auto GPU)
     HATCHWICK_REDUCED_MOTION  Calm the ambient animations
 ";
 
@@ -103,8 +104,15 @@ fn run(store: Store) -> Result<(), Box<dyn Error>> {
             terminal.draw(&app)?;
 
             let mut wait = poll_timeout(app.mode());
-            while let Some(key) = terminal.read_key(wait)? {
-                app.handle_key(key, unix_now());
+            while let Some(input) = terminal.read_event(wait)? {
+                match input {
+                    InputEvent::Key(key) => app.handle_key(key, unix_now()),
+                    InputEvent::Mouse(mouse) => {
+                        let (width, height) = terminal.size()?;
+                        app.handle_mouse(mouse, width, height, unix_now());
+                    }
+                    InputEvent::Redraw => {}
+                }
                 wait = Duration::ZERO;
                 if app.should_quit() {
                     break;
@@ -130,7 +138,7 @@ fn apply_delta(app: &mut App, delta: Delta, now: u64) {
 }
 
 fn poll_timeout(mode: Mode) -> Duration {
-    if matches!(mode, Mode::MiniGame | Mode::Battle) {
+    if matches!(mode, Mode::MiniGame | Mode::Battle | Mode::Studio) {
         Duration::from_millis(16)
     } else {
         Duration::from_millis(50)

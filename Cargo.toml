@@ -2,9 +2,12 @@
 name = "hatchwick"
 version = "0.1.0"
 edition = "2024"
-description = "A cozy pixel-art virtual pet for the terminal, with one dependency."
+description = "A cozy pixel-art terminal pet with a 3D Studio and a reusable shell game engine, built with one dependency."
 license = "MIT"
 repository = "https://github.com/KakiGit/Hatchwick"
+readme = "README.md"
+keywords = ["game", "terminal", "tui", "virtual-pet", "3d"]
+categories = ["games", "command-line-utilities", "graphics"]
 
 [features]
 # Opt-in deterministic capture used to build assets/hatchwick.gif.

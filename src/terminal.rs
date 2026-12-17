@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
-    self, Event as TerminalEvent, KeyEvent, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    self, DisableMouseCapture, EnableMouseCapture, Event as TerminalEvent, KeyEvent,
+    KeyboardEnhancementFlags, MouseEvent, PopKeyboardEnhancementFlags,
     PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
@@ -19,6 +20,13 @@ use crate::app::App;
 use crate::ui::{self, Canvas};
 
 static PANIC_HOOK: Once = Once::new();
+
+/// One decoded input or redraw event from the terminal.
+pub enum InputEvent {
+    Key(KeyEvent),
+    Mouse(MouseEvent),
+    Redraw,
+}
 
 /// Owns the full-screen terminal state. Dropping it always restores the cursor,
 /// screen, and input mode, including when an error unwinds the program.
@@ -40,7 +48,8 @@ impl Terminal {
             )
         })?;
         let mut stdout = io::stdout();
-        if let Err(error) = execute!(stdout, EnterAlternateScreen, Hide) {
+        if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture, Hide) {
+            let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen);
             let _ = terminal::disable_raw_mode();
             return Err(error);
         }
@@ -121,16 +130,26 @@ impl Terminal {
         self.enhanced
     }
 
-    /// Wait up to `timeout` for one key press. Resize and release events return
-    /// `None`, which simply asks the main loop to tick and redraw.
-    pub fn read_key(&self, timeout: Duration) -> io::Result<Option<KeyEvent>> {
+    /// Wait up to `timeout` for one input event.
+    pub fn read_event(&self, timeout: Duration) -> io::Result<Option<InputEvent>> {
         if !event::poll(timeout)? {
             return Ok(None);
         }
-        match event::read()? {
-            TerminalEvent::Key(key) => Ok(Some(key)),
-            _ => Ok(None),
+        let input = match event::read()? {
+            TerminalEvent::Key(key) => InputEvent::Key(key),
+            TerminalEvent::Mouse(mouse) => InputEvent::Mouse(mouse),
+            TerminalEvent::Resize(_, _) => InputEvent::Redraw,
+            _ => return Ok(None),
+        };
+        Ok(Some(input))
+    }
+
+    /// Current terminal size in cells.
+    pub fn size(&self) -> io::Result<(u16, u16)> {
+        if self.width > 0 && self.height > 0 {
+            return Ok((self.width, self.height));
         }
+        terminal::size()
     }
 }
 
@@ -143,6 +162,7 @@ impl Drop for Terminal {
             self.stdout,
             ResetColor,
             SetAttribute(Attribute::Reset),
+            DisableMouseCapture,
             Show,
             LeaveAlternateScreen
         );
@@ -161,6 +181,7 @@ fn install_panic_hook() {
                 stdout,
                 ResetColor,
                 SetAttribute(Attribute::Reset),
+                DisableMouseCapture,
                 Show,
                 LeaveAlternateScreen
             );

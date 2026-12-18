@@ -25,6 +25,8 @@ ENVIRONMENT:
     NO_COLOR                  Disable colors
     HATCHWICK_GPU=0           Force the CPU renderer (default: auto GPU)
     HATCHWICK_RESOLUTION=half Use classic half-block cells (default: HD 2×2)
+    HATCHWICK_DEBUG=1         Start with the F3 engine debug overlay visible
+    HATCHWICK_LOG=1|<PATH>    Write engine diagnostics (startup, backend, exit stats)
     HATCHWICK_REDUCED_MOTION  Calm the ambient animations
 ";
 

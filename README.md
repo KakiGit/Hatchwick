@@ -43,7 +43,8 @@ Hatchwick runs entirely on its own **shell game engine** (`hatchwick::engine`): 
 - **GPU accelerated, with automatic fallback** — the engine loads headless EGL + OpenGL ES at runtime (`dlopen`) and creates the off-screen GPU context before the game starts. 3D companions are rasterized by the GPU; 2D scenes are uploaded and composited through the same GPU framebuffer. No GPU libraries or link-time dependency required; if EGL/GLES or any GPU step fails, the entire game falls back to the pure-Rust software renderer. Force CPU everywhere with `HATCHWICK_GPU=0`.
 - **HD 2×2 terminal pixels everywhere** — by default every scene packs **4 pixels per terminal cell** (2× the horizontal detail of classic half-blocks) using a best-two-color partition for each 2×2 square. `HATCHWICK_RESOLUTION=half` switches the entire game — 2D and 3D — to classic half-block cells.
 - **Real 3D geometry** — procedural low-poly companion meshes for every life stage (with unique crowns for Spark, Dewdrop, and Pebble), built on the public engine API.
-- **Mouse controls** — drag to orbit and rotate your companion, scroll to zoom, `R` resets the camera. The main game's care action bars are clickable too.
+- **Mouse controls** — in the Delve, click or drag to set a world-space destination and your companion walks there (keyboard always overrides). In the Studio, drag to orbit and rotate, scroll to zoom, `R` resets. Main-screen care bars are clickable too.
+- **Engine-grade input & diagnostics** — a dedicated input thread timestamps every key/mouse event, and the loop integrates simulation time between event timestamps so taps are never dropped and new directions never slide retroactively. Press **`F3`** for a live overlay (FPS, frame/update/draw/present ms, input latency, backend, resolution), and set `HATCHWICK_LOG=1` (or a path) for timestamped engine logs.
 - **Works over SSH and tmux** — block-cell rendering needs no image passthrough. Smaller terminal font = larger grid = more pixels; Hatchwick adapts automatically.
 
 Build your own shell game with the engine:
@@ -143,9 +144,10 @@ hatchwick [--save <PATH>]
 | `Q` | Quit confirmation (`Y` saves and quits, `N` goes back) |
 | `Ctrl-C` | Open quit confirmation |
 | `Esc` | Abort mini-game, flee Delve, leave Depot/Studio, close help, cancel prompt |
-| **Mouse click** | Main screen: click top/bottom care actions |
+| **Mouse click / drag** | Delve: walk to the clicked world position · Main screen: click care actions |
 | **Mouse drag** | 3D Studio: orbit and rotate the character |
 | **Mouse wheel** | 3D Studio: zoom · `R` resets camera · `+` / `-` zoom with keyboard |
+| `F3` | Toggle engine debug overlay (FPS, frame stages, input latency, backend, resolution) |
 
 Held movement supports continuous steering: modern terminals using the Kitty keyboard protocol get real key-release events, while legacy terminals keep fresh presses alive long enough to bridge auto-repeat. In the Delve, the newest direction wins immediately, so changing direction never waits for an old key timeout. All blocked actions explain themselves in the hint line.
 
@@ -171,7 +173,7 @@ Core balance constants live in [`src/game/balance.rs`](src/game/balance.rs); min
 
 Press `B` in Hearth mode and confirm to enter the **Delve**, a top-down survivor-style run:
 
-- Move with `WASD` / arrows; weapons placed in the Depot auto-attack nearby enemies.
+- Move with `WASD` / arrows, or **click / drag** anywhere on the map to walk there — keyboard input immediately overrides click-to-move. Weapons placed in the Depot auto-attack nearby enemies.
 - Waves escalate over 45 seconds: Slimes, Bats, Beetles, Wisps, and an elite Golem around 32s.
 - Defeated enemies drop healing hearts and count kills; crits and melee swings spawn pixel particles.
 - Survive for **Victory** and two generated loot items; a heroic defeat with 5+ kills still drops one.
@@ -276,7 +278,7 @@ tools/record-gif/        GIF compositors, bundled fonts, build requirements
 .github/workflows/       CI and cross-platform release workflows
 ```
 
-The game rules have no terminal, filesystem, or clock dependency. `Game::advance(seconds)` and `Game::apply(action)` are pure state transitions; `App` implements the engine's `ShellGame` trait and turns events into animation effects and messages. `Engine::start()` enters the terminal and creates the single `EngineGraphics` context (resolution mode + GPU/CPU backend), then `Engine::run_game(&mut app)` drives the loop. Every 2D scene and 3D Studio frame goes through that shared context; the terminal layer diffs cells and emits only changes in one buffered write per frame.
+The game rules have no terminal, filesystem, or clock dependency. `Game::advance(seconds)` and `Game::apply(action)` are pure state transitions; `App` implements the engine's `ShellGame` trait and turns events into animation effects and messages. `Engine::start()` enters the terminal and creates the single `EngineGraphics` context (resolution mode + GPU/CPU backend), then `Engine::run_game(&mut app)` drives the loop. Every 2D scene and 3D Studio frame goes through that shared context; the terminal layer diffs cells and emits only changes in one buffered write per frame. A dedicated input thread timestamps terminal events, the engine integrates elapsed simulation time between event timestamps, and `EngineMetrics` tracks FPS, update/draw/present timings, input latency, and backend choice for the F3 overlay and `HATCHWICK_LOG` diagnostics.
 
 ### Rebuilding the README GIFs
 

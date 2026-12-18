@@ -1,7 +1,11 @@
 use std::io::{self, Stdout, Write as _};
 use std::panic;
+use std::sync::Arc;
 use std::sync::Once;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
@@ -21,10 +25,100 @@ use crate::ui::Canvas;
 static PANIC_HOOK: Once = Once::new();
 
 /// One decoded input or redraw event from the terminal.
+#[derive(Debug, Clone)]
 pub enum InputEvent {
     Key(KeyEvent),
     Mouse(MouseEvent),
     Redraw,
+}
+
+/// An input event stamped with the instant it was read from the terminal.
+#[derive(Debug, Clone)]
+pub struct TimedInput {
+    pub event: InputEvent,
+    pub at: Instant,
+}
+
+/// Dedicated terminal input reader.
+///
+/// Reading input on its own thread keeps the terminal input queue drained even
+/// while the main thread is rendering a frame, writing the previous frame, or
+/// waiting on a GPU readback. Events carry their arrival timestamp so the
+/// engine loop can integrate simulation time accurately between key events.
+pub struct InputReader {
+    rx: Receiver<TimedInput>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl InputReader {
+    pub fn spawn() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&shutdown);
+        thread::Builder::new()
+            .name("hatchwick-input".to_string())
+            .spawn(move || read_loop(tx, stop))
+            .ok();
+        Self { rx, shutdown }
+    }
+
+    pub fn try_recv(&self) -> Option<TimedInput> {
+        self.rx.try_recv().ok()
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<TimedInput, RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for InputReader {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+    }
+}
+
+fn read_loop(tx: Sender<TimedInput>, shutdown: Arc<AtomicBool>) {
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        match event::poll(Duration::from_millis(50)) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => break,
+        }
+        match event::read() {
+            Ok(TerminalEvent::Key(key)) => {
+                let input = TimedInput {
+                    event: InputEvent::Key(key),
+                    at: Instant::now(),
+                };
+                if tx.send(input).is_err() {
+                    break;
+                }
+            }
+            Ok(TerminalEvent::Mouse(mouse)) => {
+                let input = TimedInput {
+                    event: InputEvent::Mouse(mouse),
+                    at: Instant::now(),
+                };
+                if tx.send(input).is_err() {
+                    break;
+                }
+            }
+            Ok(TerminalEvent::Resize(_, _)) => {
+                let input = TimedInput {
+                    event: InputEvent::Redraw,
+                    at: Instant::now(),
+                };
+                if tx.send(input).is_err() {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
 }
 
 /// Owns the full-screen terminal state. Dropping it always restores the cursor,
@@ -128,20 +222,6 @@ impl Terminal {
     /// True when the terminal accepted the Kitty keyboard enhancement protocol.
     pub fn keyboard_enhanced(&self) -> bool {
         self.enhanced
-    }
-
-    /// Wait up to `timeout` for one input event.
-    pub fn read_event(&self, timeout: Duration) -> io::Result<Option<InputEvent>> {
-        if !event::poll(timeout)? {
-            return Ok(None);
-        }
-        let input = match event::read()? {
-            TerminalEvent::Key(key) => InputEvent::Key(key),
-            TerminalEvent::Mouse(mouse) => InputEvent::Mouse(mouse),
-            TerminalEvent::Resize(_, _) => InputEvent::Redraw,
-            _ => return Ok(None),
-        };
-        Ok(Some(input))
     }
 
     /// Current terminal size in cells.

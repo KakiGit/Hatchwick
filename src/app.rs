@@ -115,18 +115,25 @@ impl Holds {
     }
 
     /// Returns true when this is a fresh press (not an auto-repeat).
-    fn press(&mut self, code: &KeyCode, repeated: bool) -> bool {
+    ///
+    /// On terminals that report key releases, orthogonal holds can coexist for
+    /// diagonal movement. On legacy terminals without key-up events, a new
+    /// direction takes exclusive control immediately: otherwise a stale old
+    /// direction ghosts alongside the new one for the grace window, halving
+    /// speed and making turns feel delayed.
+    fn press(&mut self, code: &KeyCode, repeated: bool, exclusive: bool) -> bool {
         let Some(direction) = Self::direction(code) else {
             return false;
         };
-        // The newest direction wins immediately. This prevents a stale
-        // opposite hold on terminals that never deliver key-up events from
-        // cancelling movement after a direction change.
-        match direction {
-            0 => self.right.release(),
-            1 => self.left.release(),
-            2 => self.down.release(),
-            _ => self.up.release(),
+        if exclusive {
+            self.clear();
+        } else {
+            match direction {
+                0 => self.right.release(),
+                1 => self.left.release(),
+                2 => self.down.release(),
+                _ => self.up.release(),
+            }
         }
         let hold = match direction {
             0 => &mut self.left,
@@ -557,7 +564,9 @@ impl App {
             return;
         }
         let repeated = key.kind == KeyEventKind::Repeat;
-        let fresh_press = self.holds.press(&key.code, repeated);
+        let fresh_press = self
+            .holds
+            .press(&key.code, repeated, !self.reliable_release);
 
         match self.mode {
             Mode::NameEntry => self.key_name(key, now),
@@ -592,8 +601,43 @@ impl App {
                     self.click_action(mouse.column, mouse.row, width, height, now);
                 }
             }
+            Mode::Battle => {
+                if matches!(
+                    mouse.kind,
+                    MouseEventKind::Down(MouseButton::Left)
+                        | MouseEventKind::Drag(MouseButton::Left)
+                ) {
+                    self.click_battle_target(mouse.column, mouse.row, width, height);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn click_battle_target(&mut self, column: u16, row: u16, width: u16, height: u16) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let row = i32::from(row);
+        let height_i = i32::from(height);
+        if row == 0 || row >= height_i - 1 {
+            return;
+        }
+        let Some(battle) = self.battle.as_mut() else {
+            return;
+        };
+        if battle.finished() {
+            return;
+        }
+        let scene_rows = (height_i - 2).max(1);
+        let col = f64::from(column.min(width - 1));
+        let rel_row = row - 1;
+        let cam_x = battle.player_x - f64::from(width) / 2.0;
+        let cam_y = battle.player_y - f64::from(scene_rows);
+        let world_x = cam_x + col + 0.5;
+        let world_y = cam_y + f64::from(rel_row) * 2.0 + 1.0;
+        battle.set_move_target(world_x, world_y);
+        self.holds.clear();
     }
 
     fn click_action(&mut self, column: u16, row: u16, width: u16, height: u16, now: u64) {

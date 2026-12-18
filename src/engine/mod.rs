@@ -32,8 +32,8 @@ pub use graphics::{EngineConfig, EngineGraphics};
 pub use math::{Camera, Mat4, Vec3};
 pub use mesh::{Mesh, Vertex};
 pub use raster::{RenderStats, SoftwareRenderer};
-pub use runtime::{Engine, ShellGame};
-pub use terminal::{InputEvent, Terminal};
+pub use runtime::{Engine, EngineMetrics, ShellGame};
+pub use terminal::{InputEvent, InputReader, Terminal, TimedInput};
 pub use viewport::{RenderBackend, Viewport};
 
 /// Common imports for shell games built on the engine.

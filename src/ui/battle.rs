@@ -55,6 +55,7 @@ pub(crate) fn draw_battle(
 
     draw_terrain(&mut pixels, &battle.map, cam_x, cam_y, pixel_w, pixel_h);
     draw_biome_decor(&mut pixels, &battle.map, cam_x, cam_y, pixel_w, pixel_h);
+    draw_move_target(&mut pixels, battle, cam_x, cam_y);
     for pickup in &battle.pickups {
         draw_pickup(&mut pixels, pickup, cam_x, cam_y);
     }
@@ -90,7 +91,7 @@ pub(crate) fn draw_battle(
         draw_footer_line(
             canvas,
             h - 1,
-            "WASD / Arrows move   Esc flee",
+            "WASD / Arrows / Click move   Esc flee",
             BAR_MUTED,
             false,
         );
@@ -105,6 +106,32 @@ fn paint_px(pixels: &mut PixelCanvas, x: i32, y: i32, color: Rgb) {
 fn blend_px(pixels: &mut PixelCanvas, x: i32, y: i32, color: Rgb, amount: f64) {
     let hx = pixels.horizontal_scale();
     pixels.blend_rect(x, y, hx, 1, color, amount);
+}
+
+fn draw_move_target(pixels: &mut PixelCanvas, battle: &Battle, cam_x: f64, cam_y: f64) {
+    let Some((target_x, target_y)) = battle.move_target else {
+        return;
+    };
+    if battle.finished() {
+        return;
+    }
+    let hx = pixels.horizontal_scale();
+    let hxf = f64::from(hx);
+    let (px, py) = screen_pos(target_x, target_y, cam_x, cam_y, hx);
+    let pulse = 0.5 + 0.5 * (battle.time * 7.0).sin();
+    let radius = 3.0 + pulse * 1.5;
+    let alpha = 0.45 + 0.4 * pulse;
+    for step in 0..16 {
+        let angle = f64::from(step) / 16.0 * std::f64::consts::TAU;
+        let x = px + (angle.cos() * radius * hxf).round() as i32;
+        let y = py + (angle.sin() * radius).round() as i32;
+        blend_px(pixels, x, y, GOLD, alpha);
+    }
+    paint_px(pixels, px - hx, py, GOLD);
+    paint_px(pixels, px + hx, py, GOLD);
+    paint_px(pixels, px, py - 1, GOLD);
+    paint_px(pixels, px, py + 1, GOLD);
+    blend_px(pixels, px, py, WHITE, 0.7 + 0.3 * pulse);
 }
 
 fn draw_terrain(

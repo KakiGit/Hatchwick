@@ -170,6 +170,8 @@ pub struct Battle {
     pub time: f64,
     pub player_x: f64,
     pub player_y: f64,
+    /// Optional click-to-move destination in world coordinates.
+    pub move_target: Option<(f64, f64)>,
     pub hp: f64,
     pub max_hp: f64,
     pub stats: Stats,
@@ -212,6 +214,7 @@ impl Battle {
             time: 0.0,
             player_x: 0.0,
             player_y: 0.0,
+            move_target: None,
             hp: max_hp,
             max_hp,
             stats,
@@ -244,12 +247,27 @@ impl Battle {
         self.map.biome_at(self.player_x, self.player_y).name()
     }
 
+    /// Walk toward a world-space point (for example a mouse click).
+    pub fn set_move_target(&mut self, x: f64, y: f64) {
+        if self.finished() || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        self.move_target = Some((x, y));
+    }
+
+    pub fn clear_move_target(&mut self) {
+        self.move_target = None;
+    }
+
     pub fn tick(&mut self, dt: f64, input_x: f64, input_y: f64) {
         if self.finished() || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         let mut remaining = dt.min(BATTLE_DURATION);
         let (ix, iy) = normalize_input(input_x, input_y);
+        if ix != 0.0 || iy != 0.0 {
+            self.move_target = None;
+        }
         while remaining > 0.0 && !self.finished() {
             let step = remaining.min(MAX_TICK);
             self.step(step, ix, iy);
@@ -279,13 +297,27 @@ impl Battle {
     }
 
     fn move_player(&mut self, dt: f64, input_x: f64, input_y: f64) {
-        if input_x == 0.0 && input_y == 0.0 {
-            return;
-        }
         let speed_bonus = f64::from(self.stats.speed.clamp(-50, 200)) / 100.0;
         let speed = BASE_PLAYER_SPEED * (1.0 + speed_bonus * 0.55).max(0.55);
-        self.player_x += input_x * speed * dt;
-        self.player_y += input_y * speed * dt;
+        let (move_x, move_y) = if input_x != 0.0 || input_y != 0.0 {
+            (input_x, input_y)
+        } else if let Some((target_x, target_y)) = self.move_target {
+            let dx = target_x - self.player_x;
+            let dy = target_y - self.player_y;
+            let distance = dx.hypot(dy);
+            let step = speed * dt;
+            if distance <= step.max(1e-6) {
+                self.player_x = target_x;
+                self.player_y = target_y;
+                self.move_target = None;
+                return;
+            }
+            (dx / distance, dy / distance)
+        } else {
+            return;
+        };
+        self.player_x += move_x * speed * dt;
+        self.player_y += move_y * speed * dt;
     }
 
     fn spawn_wave(&mut self, dt: f64) {
@@ -721,6 +753,25 @@ mod tests {
         battle.tick(1.0, 0.0, 0.0);
         assert!(!battle.enemies.is_empty());
         assert!(battle.time > 1.4);
+    }
+
+    #[test]
+    fn click_target_moves_player_and_stops_on_arrival() {
+        let game = ready_game();
+        let mut battle = Battle::new(&game, 17);
+        battle.enemies.clear();
+        battle.set_move_target(6.0, 3.0);
+        for _ in 0..240 {
+            battle.tick(1.0 / 120.0, 0.0, 0.0);
+        }
+        assert!((battle.player_x - 6.0).abs() < 1e-6);
+        assert!((battle.player_y - 3.0).abs() < 1e-6);
+        assert!(battle.move_target.is_none());
+
+        // Keyboard movement cancels click-to-move immediately.
+        battle.set_move_target(-4.0, 0.0);
+        battle.tick(0.05, 1.0, 0.0);
+        assert!(battle.move_target.is_none());
     }
 
     #[test]

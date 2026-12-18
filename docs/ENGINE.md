@@ -34,6 +34,16 @@ The engine makes two decisions once, at startup, and the game cannot override th
 
 `Engine::start()` builds `EngineGraphics` before `run_game` is called. `EngineGraphics` owns a single `Viewport`; every frame calls either `render_2d` (a pixel surface produced by a 2D scene) or `render_3d` (mesh + camera) and then `blit` into the terminal cell canvas. On the GPU backend, 3D meshes are rasterized by the GPU shader pipeline and 2D surfaces are uploaded as RGBA textures and composited in the same off-screen GPU framebuffer. The CPU fallback handles both paths. A GPU failure anywhere flips the whole session to CPU rather than mixing backends. UI text, panels, and bars are composed as terminal cells on top of the scene layer by the engine canvas.
 
+### Input, timing, and diagnostics
+
+Responsive controls are an engine concern, not a game concern:
+
+- **Dedicated input thread** (`terminal::InputReader`): terminal events are read continuously while the main thread updates, renders, or writes to stdout. Each event is stamped with `Instant::now()` at the moment it is read, so the input queue never backs up behind a slow frame.
+- **Event-integrated simulation** (`runtime::LoopClock`): the loop advances simulation time up to each event's timestamp *before* applying it, then advances to the next event. A tap that is pressed and released while a frame is rendering still gets its exact held duration; a new direction never retroactively moves the player for time before the key was pressed. Wall-clock gaps over 5 seconds still become away time.
+- **Independent held directions**: movement holds track each direction separately. Terminals supporting the Kitty keyboard protocol report key releases, so orthogonal holds give true diagonals. On legacy terminals without key-up events, a fresh direction takes exclusive control immediately (no ghosted old direction, no half-speed diagonal); click-to-move in the Delve provides an alternative precise input path there.
+- **Live metrics** (`EngineMetrics`): frame FPS and interval, update/draw/present milliseconds, input latency (EMA and session max), event counts, backend, and resolution. Press **`F3`** (or start with `HATCHWICK_DEBUG=1`) to show the overlay on the bottom row; `Engine::graphics()` exposes the same backend/mode info to games.
+- **Optional diagnostics log**: `HATCHWICK_LOG=1` writes `hatchwick-engine.log`; `HATCHWICK_LOG=/path` writes to a specific file. Startup logs include terminal size, keyboard-enhancement state, mode, and backend; backend fallbacks are logged with the reason; exit logs the final metrics summary.
+
 ```rust
 use hatchwick::engine::{Engine, EngineGraphics, ShellGame};
 use hatchwick::ui::Canvas;

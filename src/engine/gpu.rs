@@ -118,7 +118,6 @@ mod sys {
         pub draw_arrays: unsafe extern "C" fn(u32, i32, i32),
         pub read_pixels: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void),
         pub uniform_matrix4fv: unsafe extern "C" fn(i32, i32, u8, *const f32),
-        pub finish: unsafe extern "C" fn(),
         pub viewport: unsafe extern "C" fn(i32, i32, i32, i32),
         pub clear_color: unsafe extern "C" fn(f32, f32, f32, f32),
         pub clear: unsafe extern "C" fn(u32),
@@ -180,7 +179,6 @@ mod sys {
                 draw_arrays: loader.gl("glDrawArrays")?,
                 read_pixels: loader.gl("glReadPixels")?,
                 uniform_matrix4fv: loader.gl("glUniformMatrix4fv")?,
-                finish: loader.gl("glFinish")?,
                 viewport: loader.gl("glViewport")?,
                 clear_color: loader.gl("glClearColor")?,
                 clear: loader.gl("glClear")?,
@@ -845,7 +843,6 @@ impl GpuRenderer {
                 (api.vertex_attrib_pointer)(location, 2, GL_FLOAT, 0, 16, offset as *const c_void);
             }
             (api.draw_arrays)(GL_TRIANGLES, 0, 6);
-            (api.finish)();
             (api.read_pixels)(
                 0,
                 0,
@@ -966,7 +963,6 @@ impl GpuRenderer {
                 GL_UNSIGNED_INT,
                 std::ptr::null(),
             );
-            (api.finish)();
             (api.read_pixels)(
                 0,
                 0,

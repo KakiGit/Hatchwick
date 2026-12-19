@@ -1047,3 +1047,38 @@ fn debug_console_switches_model_stage_and_stats() {
     app.tick(2.0, 300);
     assert!(app.game().age > age);
 }
+
+#[test]
+fn debug_console_newgen_opens_name_picking_for_the_next_generation() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::F(2), 100);
+
+    type_text(&mut app, "newgen", 100);
+    press(&mut app, KeyCode::Enter, 100);
+
+    assert!(!app.debug.is_open());
+    assert_eq!(app.mode(), Mode::NameEntry);
+    assert_eq!(app.name_generation, 2);
+    assert!(!app.name_suggestions.is_empty());
+    assert_eq!(app.game().generation, 1);
+
+    type_text(&mut app, "Pip", 100);
+    press(&mut app, KeyCode::Left, 100);
+    press(&mut app, KeyCode::Enter, 100);
+
+    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.game().name, "Pip");
+    assert_eq!(app.game().generation, 2);
+    assert_eq!(app.game().stage, Stage::Egg);
+    assert_eq!(app.game().sprite_set(), crate::game::SpriteSet::Sprout);
+    assert!(app.game().alive);
+    assert_eq!(app.journal.stats.generations, 2);
+    let saved = load(&store);
+    assert_eq!(saved.game.name, "Pip");
+    assert_eq!(saved.game.generation, 2);
+    assert_eq!(saved.game.stage, Stage::Egg);
+    assert_eq!(saved.game.sprite_set(), crate::game::SpriteSet::Sprout);
+    assert_eq!(saved.journal.stats.generations, 2);
+}

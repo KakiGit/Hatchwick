@@ -126,7 +126,7 @@ termagotchi [--save <PATH>]
 | `Ctrl-C` | Open quit confirmation |
 | `Esc` | Abort mini-game, close help / Journal / result card, cancel a prompt |
 | **Mouse click** | Main screen: click care actions; result card: continue |
-| `F2` | Debug builds (or `TERMAGOTCHI_DEBUG=1`): open the debug console to switch sprite family/stage/species and edit stats |
+| `F2` | Debug builds (or `TERMAGOTCHI_DEBUG=1`): open the debug console to switch sprite family/stage/species, edit stats, or start a new generation (`newgen`); `Tab` completes commands and values |
 | `F3` | Toggle engine debug overlay (FPS, frame stages, input latency, backend, resolution) |
 
 All blocked actions explain themselves in the hint line.

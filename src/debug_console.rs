@@ -2,8 +2,9 @@
 //!
 //! Enabled automatically in debug builds (`cfg(debug_assertions)`) or in any
 //! build when `TERMAGOTCHI_DEBUG=1` is set. Press `F2` from the main screen to
-//! open it. Commands can switch the sprite family, life stage/species, and
-//! adjust or fill the pet's stats.
+//! open it. Commands can switch the sprite family, life stage/species, adjust
+//! or fill the pet's stats, and start the next generation. Tab completes
+//! commands and argument values.
 
 use std::collections::VecDeque;
 
@@ -14,6 +15,105 @@ use crate::game::{Game, Species, SpriteSet, Stage};
 
 const MAX_LOG: usize = 10;
 const MAX_INPUT: usize = 80;
+
+const MODEL_ARGS: &[&str] = &[
+    "classic", "floaty", "ember", "tide", "sprout", "next", "prev",
+];
+const STAGE_ARGS: &[&str] = &[
+    "egg", "baby", "child", "teen", "adult", "elder", "next", "prev",
+];
+const SPECIES_ARGS: &[&str] = &["none", "dewdrop", "spark", "pebble"];
+const TOGGLE_ARGS: &[&str] = &["on", "off"];
+const STAT_NAMES: &[&str] = &[
+    "satiety",
+    "happiness",
+    "energy",
+    "hygiene",
+    "health",
+    "bond",
+    "discipline",
+    "weight",
+    "illness",
+];
+const SET_KEYS: &[&str] = &[
+    "model",
+    "family",
+    "stage",
+    "species",
+    "sick",
+    "asleep",
+    "satiety",
+    "happiness",
+    "energy",
+    "hygiene",
+    "health",
+    "bond",
+    "discipline",
+    "weight",
+    "illness",
+];
+
+struct CommandSpec {
+    name: &'static str,
+    args: &'static [&'static str],
+}
+
+const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "help",
+        args: &[],
+    },
+    CommandSpec {
+        name: "model",
+        args: MODEL_ARGS,
+    },
+    CommandSpec {
+        name: "family",
+        args: MODEL_ARGS,
+    },
+    CommandSpec {
+        name: "stage",
+        args: STAGE_ARGS,
+    },
+    CommandSpec {
+        name: "species",
+        args: SPECIES_ARGS,
+    },
+    CommandSpec {
+        name: "sick",
+        args: TOGGLE_ARGS,
+    },
+    CommandSpec {
+        name: "asleep",
+        args: TOGGLE_ARGS,
+    },
+    CommandSpec {
+        name: "fill",
+        args: &[],
+    },
+    CommandSpec {
+        name: "age",
+        args: &[],
+    },
+    CommandSpec {
+        name: "status",
+        args: &[],
+    },
+    CommandSpec {
+        name: "set",
+        args: SET_KEYS,
+    },
+    CommandSpec {
+        name: "newgen",
+        args: &[],
+    },
+];
+
+/// An app-level side effect requested by a console command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DebugAction {
+    NewGeneration,
+}
 
 #[derive(Debug, Default)]
 pub struct DebugConsole {
@@ -49,7 +149,7 @@ impl DebugConsole {
         }
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.open = false;
         self.input.clear();
     }
@@ -62,29 +162,125 @@ impl DebugConsole {
     }
 
     /// Handle a key while the console is open.
-    pub(crate) fn handle_key(&mut self, key: KeyEvent, game: &mut Game) {
+    pub(crate) fn handle_key(&mut self, key: KeyEvent, game: &mut Game) -> Option<DebugAction> {
         match key.code {
-            KeyCode::F(2) | KeyCode::Esc => self.close(),
+            KeyCode::F(2) | KeyCode::Esc => {
+                self.close();
+                None
+            }
+            KeyCode::Tab => {
+                self.complete();
+                None
+            }
             KeyCode::Enter => {
                 let line = self.input.trim().to_string();
                 self.input.clear();
-                if !line.is_empty() {
-                    let reply = execute(&line, game);
-                    self.push(format!("> {line}"));
-                    self.push(reply);
+                if line.is_empty() {
+                    return None;
                 }
+                let reply = execute(&line, game);
+                self.push(format!("> {line}"));
+                self.push(reply);
+                debug_action(&line)
             }
             KeyCode::Backspace => {
                 self.input.pop();
+                None
             }
             KeyCode::Char(ch)
                 if (ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '_' | '-' | '.'))
                     && self.input.chars().count() < MAX_INPUT =>
             {
                 self.input.push(ch.to_ascii_lowercase());
+                None
             }
-            _ => {}
+            _ => None,
         }
+    }
+
+    fn complete(&mut self) {
+        let token_start = self.input.rfind(' ').map_or(0, |index| index + 1);
+        let prefix = self.input[token_start..].to_string();
+        let before = &self.input[..token_start];
+        let mut words = before.split_whitespace();
+        let first = words.next();
+        let second = words.next();
+        let third = words.next();
+
+        let candidates: Vec<&str> = match (first, second, third) {
+            (None, _, _) => COMMANDS
+                .iter()
+                .map(|command| command.name)
+                .chain(STAT_NAMES.iter().copied())
+                .collect(),
+            (Some(name), None, _) => command_args(name, None).to_vec(),
+            (Some("set"), Some(key), None) => command_args("set", Some(key)).to_vec(),
+            _ => Vec::new(),
+        };
+        let matches: Vec<&str> = candidates
+            .into_iter()
+            .filter(|candidate| candidate.starts_with(&prefix))
+            .collect();
+        let Some(&first_match) = matches.first() else {
+            self.push(format!("no completion for '{prefix}'"));
+            return;
+        };
+
+        let completing_command = first.is_none();
+        if matches.len() == 1 {
+            self.input.truncate(token_start);
+            self.input.push_str(first_match);
+            if completing_command && !command_args(first_match, None).is_empty() {
+                self.input.push(' ');
+            }
+            return;
+        }
+
+        let common = common_prefix(&matches);
+        if common.len() > prefix.len() {
+            self.input.truncate(token_start);
+            self.input.push_str(common);
+        } else {
+            self.push(format!("matches: {}", matches.join(" ")));
+        }
+    }
+}
+
+fn command_args(name: &str, key: Option<&str>) -> &'static [&'static str] {
+    match (name, key) {
+        ("set", Some(key)) => match key {
+            "model" | "family" => MODEL_ARGS,
+            "stage" => STAGE_ARGS,
+            "species" => SPECIES_ARGS,
+            "sick" | "asleep" => TOGGLE_ARGS,
+            _ => &[],
+        },
+        ("set", None) => SET_KEYS,
+        _ => COMMANDS
+            .iter()
+            .find(|command| command.name == name)
+            .map_or(&[], |command| command.args),
+    }
+}
+
+fn common_prefix<'a>(words: &'a [&'a str]) -> &'a str {
+    let Some(first) = words.first() else {
+        return "";
+    };
+    let mut end = first.len();
+    for word in &words[1..] {
+        end = end.min(word.len());
+        while first.as_bytes()[..end] != word.as_bytes()[..end] {
+            end -= 1;
+        }
+    }
+    &first[..end]
+}
+
+fn debug_action(line: &str) -> Option<DebugAction> {
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["newgen" | "nextgen" | "generation"] => Some(DebugAction::NewGeneration),
+        _ => None,
     }
 }
 
@@ -112,7 +308,8 @@ stage <egg|baby|child|teen|adult|elder|next|prev>\n\
 species <none|dewdrop|spark|pebble>  sick/asleep <on|off>\n\
 stats: satiety(sat) happiness(hap) energy(eng) hygiene(hyg)\n\
        health(hp) bond(bnd) discipline(dis) weight(wt) illness(ill)\n\
-use: <stat> <value>, fill, age <seconds>, status, set <key> <value>";
+use: <stat> <value>, fill, age <seconds>, status, set <key> <value>\n\
+newgen opens name picking for the next generation; tab completes commands and values";
 
 pub(crate) fn execute(line: &str, game: &mut Game) -> String {
     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -149,6 +346,12 @@ pub(crate) fn execute(line: &str, game: &mut Game) -> String {
         },
         ["age", rest @ ..] => set_age(game, rest),
         ["status"] => status_line(game),
+        ["newgen" | "nextgen" | "generation"] => {
+            format!(
+                "starting generation {}...",
+                game.generation.saturating_add(1)
+            )
+        }
         [stat, rest @ ..] if normalize_stat(stat).is_some() => {
             set_stat(normalize_stat(stat).unwrap_or(stat), rest, game)
         }
@@ -317,6 +520,7 @@ fn set_age(game: &mut Game, args: &[&str]) -> String {
 mod tests {
     use super::*;
     use crate::game::SpriteSet;
+    use crossterm::event::KeyModifiers;
 
     fn game() -> Game {
         let mut game = Game::new("Mochi", 1, 1);
@@ -356,6 +560,48 @@ mod tests {
         assert!((game.health - 77.0).abs() < f64::EPSILON);
         let help = execute("help", &mut game);
         assert!(help.contains("energy(eng)") && help.contains("illness(ill)"));
+        assert!(help.contains("newgen"));
         assert!(execute("unknown", &mut game).contains("unknown command"));
+        assert!(execute("newgen", &mut game).contains("generation 2"));
+    }
+
+    #[test]
+    fn tab_completes_commands_and_values() {
+        let mut game = game();
+        let mut console = DebugConsole::default();
+        console.open();
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+
+        let cases = [
+            ("newg", "newgen"),
+            ("mod", "model "),
+            ("model flo", "model floaty"),
+            ("set st", "set stage"),
+            ("set stage ad", "set stage adult"),
+            ("sick of", "sick off"),
+        ];
+        for (input, expected) in cases {
+            console.input = input.to_string();
+            console.handle_key(tab, &mut game);
+            assert_eq!(console.input(), expected, "completing {input:?}");
+        }
+
+        console.input = "stage ".to_string();
+        console.handle_key(tab, &mut game);
+        assert_eq!(console.input(), "stage ");
+        assert!(console.recent_log(10).any(|line| line.contains("matches:")));
+    }
+
+    #[test]
+    fn newgen_requests_a_new_generation() {
+        let mut game = game();
+        let mut console = DebugConsole::default();
+        console.open();
+        console.input = "newgen".to_string();
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            console.handle_key(enter, &mut game),
+            Some(DebugAction::NewGeneration)
+        );
     }
 }

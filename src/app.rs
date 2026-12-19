@@ -7,7 +7,7 @@ use crossterm::event::{
 };
 
 use crate::clock::Delta;
-use crate::debug_console::{self, DebugConsole};
+use crate::debug_console::{self, DebugAction, DebugConsole};
 use crate::game::journal::{BADGES, GUIDE_LOOKS, Journal, JournalEvent, WISH_SLOTS, find_badge};
 use crate::game::{
     Action, Event, Game, MiniGame, MiniSummary, SpriteSet, Stage, format_span, star_bar,
@@ -545,7 +545,12 @@ impl App {
             .press(&key.code, repeated, !self.reliable_release);
 
         if self.debug.is_open() {
-            self.debug.handle_key(key, &mut self.game);
+            let action = self.debug.handle_key(key, &mut self.game);
+            if action == Some(DebugAction::NewGeneration) {
+                let generation = self.game.generation.saturating_add(1);
+                self.debug.close();
+                self.begin_name_entry(generation, now);
+            }
             return;
         }
         if !repeated

@@ -1049,4 +1049,5 @@ fn debug_console_overlay_renders_and_fits_compact_screen() {
     let wide = screen_text(&render(&app, 120, 32));
     assert!(wide.contains("illness(ill)"));
     assert!(wide.contains("sick/asleep"));
+    assert!(wide.contains("newgen"));
 }

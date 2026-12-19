@@ -67,7 +67,7 @@ pub(crate) fn draw_debug_console(canvas: &mut Canvas, debug: &DebugConsole, game
         x + 2,
         input_y + 1,
         &clipped(
-            "help · model · stage · species · <stat> <value> · fill · status",
+            "help · model · stage · species · <stat> <value> · fill · newgen · tab",
             inner,
         ),
         muted,

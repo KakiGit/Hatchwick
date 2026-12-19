@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use crossterm::style::Color;
 
 use crate::app::{App, Mode};
@@ -118,6 +118,24 @@ impl Recorder {
 
     fn press_char(&mut self, ch: char) {
         self.press(KeyCode::Char(ch));
+    }
+
+    /// Press and release a key within the same frame. Mini-game steering is
+    /// scripted as one crisp column per frame; holding the key would trigger
+    /// the live glide timer as well and make the recorded basket stutter.
+    fn tap(&mut self, code: KeyCode) {
+        let now = self.now();
+        self.app
+            .handle_key(KeyEvent::new(code, KeyModifiers::NONE), now);
+        self.app.handle_key(
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Release,
+                state: KeyEventState::NONE,
+            },
+            now,
+        );
     }
 
     fn reset_cooldowns(&mut self) {
@@ -323,8 +341,10 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     r.mark("play");
     let mut mini_frames = 0;
     while r.app.mode == Mode::MiniGame && mini_frames < 200 {
-        let key = autopilot(&r.app);
-        r.step(key)?;
+        if let Some(key) = autopilot(&r.app) {
+            r.tap(key);
+        }
+        r.step(None)?;
         mini_frames += 1;
     }
     if r.app.mode == Mode::MiniGame {

@@ -121,9 +121,10 @@ fn name_entry_defaults_and_filters_input() {
 
     let (_dir2, store2) = temp_store();
     let mut default_app = App::new(store2.clone(), 10, 1);
+    let generated = default_app.name_suggestions[0].clone();
     type_text(&mut default_app, "   ", 10);
     press(&mut default_app, KeyCode::Enter, 10);
-    assert_eq!(default_app.game().name, "Mochi");
+    assert_eq!(default_app.game().name, generated);
 }
 
 #[test]
@@ -986,4 +987,63 @@ fn clicking_a_style_row_selects_and_commits_it() {
     assert_eq!(app.frame_skin, SkinId::Frameless);
     assert!(!app.style_picker_open());
     assert_eq!(App::new(store, 100, 1).frame_skin, SkinId::Frameless);
+}
+
+#[test]
+fn name_entry_cycles_generated_names_and_chooses_sprite_set() {
+    let (_dir, store) = temp_store();
+    let mut app = App::new(store.clone(), 500, 3);
+    assert!(!app.name_suggestions.is_empty());
+    let first = app.name_suggestions[0].clone();
+    press(&mut app, KeyCode::Tab, 500);
+    let second = app.name_input.clone();
+    assert!(!second.is_empty());
+    assert_ne!(second, first);
+    press(&mut app, KeyCode::Left, 500);
+    assert_eq!(app.name_set, crate::game::SpriteSet::Sprout);
+    press(&mut app, KeyCode::Right, 500);
+    assert_eq!(app.name_set, crate::game::SpriteSet::Classic);
+    press(&mut app, KeyCode::Right, 500);
+    assert_eq!(app.name_set, crate::game::SpriteSet::Floaty);
+    press(&mut app, KeyCode::Enter, 500);
+    assert_eq!(app.game().sprite_set(), crate::game::SpriteSet::Floaty);
+    let saved = load(&store);
+    assert_eq!(saved.game.sprite_set(), crate::game::SpriteSet::Floaty);
+}
+
+#[test]
+fn debug_console_switches_model_stage_and_stats() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::F(2), 100);
+    assert!(app.debug.is_open());
+
+    type_text(&mut app, "model floaty", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.game().sprite_set(), crate::game::SpriteSet::Floaty);
+
+    type_text(&mut app, "stage adult", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.game().stage, Stage::Adult);
+    type_text(&mut app, "species spark", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.game().species, Species::Spark);
+
+    type_text(&mut app, "satiety 33", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert!((app.game().satiety - 33.0).abs() < 1e-6);
+    type_text(&mut app, "fill", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.game().satiety, 100.0);
+
+    // Simulation pauses while the console is open.
+    let age = app.game().age;
+    app.tick(2.0, 200);
+    assert_eq!(app.game().age, age);
+
+    press(&mut app, KeyCode::F(2), 200);
+    assert!(!app.debug.is_open());
+    app.tick(2.0, 300);
+    assert!(app.game().age > age);
 }

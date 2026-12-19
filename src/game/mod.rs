@@ -105,6 +105,76 @@ impl Species {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpriteSet {
+    Classic,
+    Floaty,
+    Ember,
+    Tide,
+    Sprout,
+}
+
+impl SpriteSet {
+    pub const ALL: [Self; 5] = [
+        Self::Classic,
+        Self::Floaty,
+        Self::Ember,
+        Self::Tide,
+        Self::Sprout,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Floaty => "Floaty",
+            Self::Ember => "Ember",
+            Self::Tide => "Tide",
+            Self::Sprout => "Sprout",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Classic => "Round legged chibi with a soft meadow look",
+            Self::Floaty => "Hovers without legs, trailing a dreamy little wisp",
+            Self::Ember => "Fox-like fire friend with a flame tuft and tail",
+            Self::Tide => "Seafoam scamp with fin ears and a wave tail",
+            Self::Sprout => "Leaf-eared garden buddy with a leafy tail",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Floaty => "floaty",
+            Self::Ember => "ember",
+            Self::Tide => "tide",
+            Self::Sprout => "sprout",
+        }
+    }
+
+    pub fn from_token(text: &str) -> Option<Self> {
+        match text {
+            "classic" => Some(Self::Classic),
+            "floaty" => Some(Self::Floaty),
+            "ember" => Some(Self::Ember),
+            "tide" => Some(Self::Tide),
+            "sprout" => Some(Self::Sprout),
+            _ => None,
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        let count = Self::ALL.len() as i32;
+        let index = Self::ALL.iter().position(|&set| set == self).unwrap_or(0) as i32;
+        Self::ALL[(index + delta).rem_euclid(count) as usize]
+    }
+
+    pub fn floats(self) -> bool {
+        self == Self::Floaty
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeathCause {
     Neglect,
     OldAge,
@@ -202,6 +272,8 @@ pub struct Game {
     pub(crate) hatch_seed: u64,
     /// Cosmetic palette index (0..6) derived from the hatch seed.
     pub(crate) palette: u8,
+    /// Chosen sprite family for this generation.
+    pub(crate) sprite_set: SpriteSet,
 }
 
 impl Game {
@@ -232,12 +304,21 @@ impl Game {
             rng: Rng::from_seed(seed),
             hatch_seed,
             palette: palette_for(hatch_seed),
+            sprite_set: SpriteSet::Classic,
         }
     }
 
     /// Cosmetic palette index (0..6) used to tint the pet sprite.
     pub fn palette(&self) -> u8 {
         self.palette
+    }
+
+    pub fn sprite_set(&self) -> SpriteSet {
+        self.sprite_set
+    }
+
+    pub(crate) fn set_sprite_set(&mut self, sprite_set: SpriteSet) {
+        self.sprite_set = sprite_set;
     }
 
     pub fn mood(&self) -> &'static str {

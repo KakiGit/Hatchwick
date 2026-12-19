@@ -7,8 +7,12 @@ use crossterm::event::{
 };
 
 use crate::clock::Delta;
+use crate::debug_console::{self, DebugConsole};
 use crate::game::journal::{BADGES, GUIDE_LOOKS, Journal, JournalEvent, WISH_SLOTS, find_badge};
-use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span, star_bar};
+use crate::game::{
+    Action, Event, Game, MiniGame, MiniSummary, SpriteSet, Stage, format_span, star_bar,
+};
+use crate::names;
 use crate::prefs::UiPrefs;
 use crate::store::{LoadOutcome, Saved, Store};
 use crate::studio::StudioState;
@@ -177,6 +181,10 @@ pub struct App {
     pub(crate) mini: Option<MiniGame>,
     pub(crate) name_input: String,
     pub(crate) name_generation: u32,
+    pub(crate) name_set: SpriteSet,
+    pub(crate) name_suggestions: Vec<String>,
+    pub(crate) name_suggestion_index: usize,
+    pub(crate) debug: DebugConsole,
     pub(crate) recovery_backup: Option<Saved>,
     pub(crate) recovery_message: String,
     pub(crate) messages: VecDeque<String>,
@@ -184,6 +192,7 @@ pub struct App {
     pub(crate) should_quit: bool,
     pub(crate) exit_warning: Option<String>,
     pub(crate) anim_time: f64,
+    pub(crate) wander_time: f64,
     pub(crate) night: f64,
     pub(crate) effect: Option<Effect>,
     pub(crate) studio: StudioState,
@@ -212,6 +221,10 @@ impl App {
             mini: None,
             name_input: String::new(),
             name_generation: 1,
+            name_set: SpriteSet::Classic,
+            name_suggestions: Vec::new(),
+            name_suggestion_index: 0,
+            debug: DebugConsole::default(),
             recovery_backup: None,
             recovery_message: String::new(),
             messages: VecDeque::new(),
@@ -219,6 +232,7 @@ impl App {
             should_quit: false,
             exit_warning: None,
             anim_time: 0.0,
+            wander_time: 0.0,
             night: 0.0,
             effect: None,
             studio: StudioState::new(),
@@ -238,7 +252,7 @@ impl App {
         };
 
         match app.store.load() {
-            LoadOutcome::Missing => app.begin_name_entry(1),
+            LoadOutcome::Missing => app.begin_name_entry(1, now),
             LoadOutcome::Loaded(saved) => app.resume(saved, now, None),
             LoadOutcome::Corrupt { message, backup } => {
                 app.mode = Mode::Recover;
@@ -308,7 +322,11 @@ impl App {
         }
         self.anim_time += dt;
         self.message_age += dt;
+        if self.debug.is_open() {
+            return;
+        }
         self.advance_effect(dt);
+        self.advance_wander(dt);
         self.advance_toast(dt);
         self.update_night(dt);
         if self.mode == Mode::MiniGame {
@@ -376,6 +394,16 @@ impl App {
             if effect.age >= effect.duration {
                 self.effect = None;
             }
+        }
+    }
+
+    fn advance_wander(&mut self, dt: f64) {
+        let wandering = self.simulating()
+            && self.game.stage != Stage::Egg
+            && !self.game.asleep
+            && self.effect.is_none();
+        if wandering {
+            self.wander_time += dt;
         }
     }
 
@@ -516,6 +544,19 @@ impl App {
             .holds
             .press(&key.code, repeated, !self.reliable_release);
 
+        if self.debug.is_open() {
+            self.debug.handle_key(key, &mut self.game);
+            return;
+        }
+        if !repeated
+            && debug_console::enabled()
+            && self.mode == Mode::Active
+            && key.code == KeyCode::F(2)
+        {
+            self.debug.open();
+            return;
+        }
+
         match self.mode {
             Mode::NameEntry => self.key_name(key, now),
             Mode::Active => {
@@ -528,7 +569,7 @@ impl App {
             Mode::MiniGame => self.key_mini(key, fresh_press, now),
             Mode::MiniResult => self.key_result(key),
             Mode::Recover => self.key_recover(key, now),
-            Mode::Dead => self.key_dead(key),
+            Mode::Dead => self.key_dead(key, now),
             Mode::Studio => self.key_studio(key),
             Mode::Journal => self.key_journal(key),
         }
@@ -614,6 +655,9 @@ impl App {
 
     fn key_name(&mut self, key: KeyEvent, now: u64) {
         match key.code {
+            KeyCode::Tab => self.cycle_name_suggestion(),
+            KeyCode::Left | KeyCode::Char('[') => self.name_set = self.name_set.step(-1),
+            KeyCode::Right | KeyCode::Char(']') => self.name_set = self.name_set.step(1),
             KeyCode::Char(ch) if name_char(ch) => {
                 if self.name_input.chars().count() < MAX_NAME_LEN {
                     self.name_input.push(ch);
@@ -626,6 +670,14 @@ impl App {
             KeyCode::Esc if self.has_game => self.mode = Mode::Dead,
             _ => {}
         }
+    }
+
+    fn cycle_name_suggestion(&mut self) {
+        if self.name_suggestions.is_empty() {
+            return;
+        }
+        self.name_suggestion_index = (self.name_suggestion_index + 1) % self.name_suggestions.len();
+        self.name_input = self.name_suggestions[self.name_suggestion_index].clone();
     }
 
     fn key_active(&mut self, key: KeyEvent, now: u64) {
@@ -870,18 +922,18 @@ impl App {
                     self.journal = saved.journal;
                 }
                 self.has_game = false;
-                self.begin_name_entry(generation);
+                self.begin_name_entry(generation, now);
             }
             KeyCode::Char('q' | 'Q') | KeyCode::Esc => self.should_quit = true,
             _ => {}
         }
     }
 
-    fn key_dead(&mut self, key: KeyEvent) {
+    fn key_dead(&mut self, key: KeyEvent, now: u64) {
         match key.code {
             KeyCode::Char('n' | 'N') | KeyCode::Enter => {
                 let generation = self.game.generation.saturating_add(1);
-                self.begin_name_entry(generation);
+                self.begin_name_entry(generation, now);
             }
             KeyCode::Char('q' | 'Q') => self.open_confirm(),
             _ => {}
@@ -914,10 +966,17 @@ impl App {
         self.should_quit = true;
     }
 
-    fn begin_name_entry(&mut self, generation: u32) {
+    fn begin_name_entry(&mut self, generation: u32, now: u64) {
         self.mode = Mode::NameEntry;
         self.name_generation = generation.max(1);
         self.name_input.clear();
+        let seed = now.rotate_left(17)
+            ^ u64::from(self.name_generation).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.name_suggestions = names::suggestions(seed, 3);
+        self.name_suggestion_index = 0;
+        self.name_set = SpriteSet::Classic;
+        self.anim_time = 0.0;
+        self.wander_time = 0.0;
         self.style_picker = None;
         self.mini = None;
         self.mini_result = None;
@@ -930,15 +989,22 @@ impl App {
 
     fn submit_name(&mut self, now: u64) {
         let trimmed = self.name_input.trim();
+        let fallback = self
+            .name_suggestions
+            .first()
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_NAME);
         let name = if trimmed.is_empty() {
-            DEFAULT_NAME
+            fallback.to_string()
         } else {
-            trimmed
+            trimmed.to_string()
         };
         let generation = self.name_generation.max(1);
         let seed = now.rotate_left(21) ^ u64::from(generation).wrapping_mul(0x9E37_79B9_7F4A_7C15);
 
-        self.game = Game::new(name, generation, seed);
+        let mut game = Game::new(&name, generation, seed);
+        game.set_sprite_set(self.name_set);
+        self.game = game;
         self.has_game = true;
         self.mini = None;
         self.mini_result = None;
@@ -948,6 +1014,7 @@ impl App {
         self.effect = None;
         self.night = 0.0;
         self.anim_time = 0.0;
+        self.wander_time = 0.0;
         self.recovery_backup = None;
         self.recovery_message.clear();
         self.messages.clear();

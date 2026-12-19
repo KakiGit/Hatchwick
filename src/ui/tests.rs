@@ -88,8 +88,10 @@ fn name_screen_shows_the_prompt_and_default_generation() {
 
     assert_eq!(canvas.cells().len(), 80 * 24);
     assert!(text.contains("TERMAGOTCHI"));
-    assert!(text.contains("Name your pet (Enter for Mochi):"));
+    assert!(text.contains("Name your pet (Enter for "));
     assert!(text.contains("Generation 1 - your first egg."));
+    assert!(text.contains("Sprite set:"));
+    assert!(text.contains("Ideas:"));
 }
 
 #[test]
@@ -291,7 +293,8 @@ fn compact_screens_all_render_at_the_minimum_size() {
     let name_app = App::new(store.clone(), 100, 1);
     let name = screen_text(&render(&name_app, 50, 13));
     assert!(name.contains("TERMAGOTCHI"));
-    assert!(name.contains("Name your pet (Enter for Mochi):"));
+    assert!(name.contains("Name your pet (Enter for "));
+    assert!(name.contains("Set:"));
     assert!(!name.contains("Terminal too small"));
 
     let mut active = loaded_app(&store, &child_game(), 100);
@@ -967,4 +970,83 @@ fn shell_panels_have_patterned_fabric_and_multicolour_pixel_stickers() {
         assert!(text.contains("TERMAGOTCHI"), "{skin:?}");
         assert!(text.contains("Meal") && text.contains("Pet"), "{skin:?}");
     }
+}
+
+#[test]
+fn pet_walks_sideways_and_bubble_follows_it() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.wander_time = 0.0;
+    let first = render(&app, 80, 24);
+    app.wander_time = 3.0;
+    let later = render(&app, 80, 24);
+    assert_ne!(
+        first.cells(),
+        later.cells(),
+        "pet should move across the meadow"
+    );
+    let text = screen_text(&later);
+    assert!(text.contains("Hi! I'm glad you're here!"));
+
+    // Same motion clock is deterministic.
+    app.wander_time = 0.0;
+    let repeat = render(&app, 80, 24);
+    assert_eq!(first.cells(), repeat.cells());
+
+    // Sleeping settles into the front-facing zzz pose.
+    app.game.asleep = true;
+    let sleeping = render(&app, 80, 24);
+    assert!(screen_text(&sleeping).contains("Zzz... sweet dreams..."));
+}
+
+#[test]
+fn wander_clock_advances_only_while_the_pet_can_stroll() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.tick(0.5, 150);
+    assert!(app.wander_time > 0.0);
+    let before_sleep = app.wander_time;
+    app.game.asleep = true;
+    app.tick(0.5, 200);
+    assert_eq!(app.wander_time, before_sleep);
+    app.game.asleep = false;
+    app.game.stage = Stage::Egg;
+    app.tick(0.5, 250);
+    assert_eq!(app.wander_time, before_sleep);
+}
+
+#[test]
+fn name_screen_previews_the_selected_sprite_set() {
+    let (_dir, store) = temp_store();
+    let mut app = App::new(store, 100, 1);
+    let classic = render(&app, 80, 24);
+    app.name_set = crate::game::SpriteSet::Floaty;
+    let floaty = render(&app, 80, 24);
+    assert_ne!(classic.cells(), floaty.cells());
+    assert!(screen_text(&floaty).contains("Sprite set: ‹ Floaty ›"));
+    assert!(screen_text(&floaty).contains("Hovers without legs"));
+    // Compact layout also fits the set selector and idea line.
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("Set: ‹ Floaty ›"));
+    assert!(compact.contains("Ideas:"));
+}
+
+#[test]
+fn debug_console_overlay_renders_and_fits_compact_screen() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.debug.open();
+    let text = screen_text(&render(&app, 80, 24));
+    assert!(text.contains("DEBUG CONSOLE"));
+    assert!(text.contains("help"));
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("DEBUG CONSOLE"));
+
+    for ch in "help".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), 100);
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 100);
+    let wide = screen_text(&render(&app, 120, 32));
+    assert!(wide.contains("illness(ill)"));
+    assert!(wide.contains("sick/asleep"));
 }

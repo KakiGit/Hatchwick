@@ -200,6 +200,7 @@ pub(crate) fn draw_main_frame(
         layout.screen.h,
         game,
         app.anim_time,
+        app.wander_time,
         app.night,
         app.effect,
         Some(&bubble),

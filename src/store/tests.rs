@@ -443,3 +443,24 @@ fn malformed_keepsake_is_rejected() {
     let error = decode(&reseal(broken)).expect_err("broken keepsake must fail");
     assert!(error.contains("invalid keepsake"), "{error}");
 }
+
+#[test]
+fn sprite_set_round_trips_and_old_saves_default_to_classic() {
+    let mut game = Game::new("Mochi", 1, 1);
+    game.set_sprite_set(crate::game::SpriteSet::Tide);
+    let text = encode(&game, &Journal::new(), 5);
+    let loaded = decode(&text).expect("parse");
+    assert_eq!(loaded.game.sprite_set(), crate::game::SpriteSet::Tide);
+
+    let (_, body) = text.split_once('\n').expect("header");
+    let old_body: String = body
+        .lines()
+        .filter(|line| !line.starts_with("sprite_set="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let loaded_old = decode(&reseal(old_body)).expect("parse old");
+    assert_eq!(
+        loaded_old.game.sprite_set(),
+        crate::game::SpriteSet::Classic
+    );
+}

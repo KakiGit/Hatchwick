@@ -33,7 +33,7 @@
 
 | | |
 | --- | --- |
-| 🥚 **A pet that grows with you** | Egg → Baby → Child → Teen → Adult → Elder over ~48 real hours. Every hatch rolls its own name, palette, and personality. |
+| 🥚 **A pet that grows with you** | Egg → Baby → Child → Teen → Adult → Elder over ~48 real hours. Pick from five sprite families — Classic, Floaty, Ember, Tide, or Sprout — at the start of every generation, with auto-suggested names and a rolled palette. |
 | 🍓 **Care that feels alive** | Feed, treat, play, clean, sleep, heal, train, and pet. Needs show through expressions, thought bubbles, particles, weather-like ambience, and a living pixel meadow — not a spreadsheet. |
 | 🖼️ **Switchable shells** | **Meadow Mint** is the default green shell; press `T` to preview Berry Pop, Sky Scout, Honey Sun, Twilight Plum, or Frameless too. Patterned shell panels and pixel-art stickers frame the meadow, rounded keys are built into the lower deck, and the Pocket Journal unfolds directly on the shell screen with its tabs in the header and its controls in the lower lip. Your choice is remembered separately from the pet save. |
 | 🎮 **Catch the Stars** | An 18-second pixel mini-game with a gliding basket, fruit, stars, rare Golden Stars, combo bonuses, 1–3 star ratings, and a proper result card. |
@@ -105,6 +105,8 @@ termagotchi [--save <PATH>]
 
 | Input | Action |
 | --- | --- |
+| Name entry `←` `→` / `[` `]` | Choose the sprite family for the new generation |
+| Name entry `Tab` | Cycle auto-generated cute name ideas (Markov chain) |
 | `1` | **Meal** — restores satiety, adds a little weight |
 | `2` | **Treat** — boosts happiness, costs a little health and weight |
 | `3` | **Play** — start *Catch the Stars* (Child or older) |
@@ -124,6 +126,7 @@ termagotchi [--save <PATH>]
 | `Ctrl-C` | Open quit confirmation |
 | `Esc` | Abort mini-game, close help / Journal / result card, cancel a prompt |
 | **Mouse click** | Main screen: click care actions; result card: continue |
+| `F2` | Debug builds (or `TERMAGOTCHI_DEBUG=1`): open the debug console to switch sprite family/stage/species and edit stats |
 | `F3` | Toggle engine debug overlay (FPS, frame stages, input latency, backend, resolution) |
 
 All blocked actions explain themselves in the hint line.
@@ -133,8 +136,10 @@ All blocked actions explain themselves in the hint line.
 ## 🐣 How the pet works
 
 - **Lifecycle:** Egg (1m) → Baby (10m) → Child (1h) → Teen (4h) → Adult (24h) → Elder (48h), about 48 real hours per life. Every stage has its own animated pixel sprite. The egg wobbles, cracks, and bursts into confetti when it hatches.
+- **Sprite families:** choose **Classic** (legged meadow chibi), **Floaty** (no legs, hovering with a dreamy wisp), **Ember** (flame-tailed fox), **Tide** (fin-eared sea scamp), or **Sprout** (leaf-eared garden buddy) at the start of each new generation. Every family has its own front and two-frame side-walking sprites for every life stage and adult form, plus its own palette family.
+- **Cute names:** the name screen suggests three names generated with an order-2 Markov chain (with backoff) trained on a small corpus of short pet names. Press `Tab` to cycle suggestions, type any name yourself, or press Enter to accept the highlighted idea.
 - **A look of its own:** every egg rolls one of six cosmetic palette tints from its hatch seed, so two Spark siblings can still look different.
-- **Animation:** idle breathing, blinking, hopeful hops, a fairy companion, drifting clouds, swaying flowers, petals, birds by day, stars and fireflies by night, and action particles (crumbs, hearts, bubbles, sparkles, confetti).
+- **Animation:** the pet strolls back and forth across the meadow, turning to a side profile with alternating stepping legs while walking, bouncing with little dust puffs, and turning front-facing for pauses, sleep, and care actions. Plus idle breathing, blinking, hopeful hops, a fairy companion, drifting clouds, swaying flowers, petals, birds by day, stars and fireflies by night, and action particles (crumbs, hearts, bubbles, sparkles, confetti).
 - **Needs:** satiety, happiness, energy, hygiene, health, bond, discipline, weight, and illness decay at different rates per stage. Sleep slows decay and restores energy; exhaustion puts the pet to sleep automatically.
 - **Illness:** poor hygiene or hunger builds illness; a sick pet loses health each second. Medicine can take more than one dose and costs a little happiness. Clean, well-fed, rested pets recover unless overweight.
 - **Care mistakes:** every 45 seconds with a critical need (very low satiety, happiness, hygiene, or untreated illness) adds a mistake.
@@ -188,12 +193,15 @@ src/rng.rs               small seeded xorshift PRNG
 src/app.rs               game ShellGame implementation: screens, input, saves
 src/game/                pure pet rules: needs, life stages, Catch the Stars
 src/game/journal.rs      badges, Hearth Level, Field Guide, keepsakes, Little Wishes
+src/names.rs             order-2 Markov chain cute-name generator
 src/store.rs             save codec, checksums, atomic writes, recovery, migration
 src/ui/                  symbol bars, pixel scenes, sprites, pixel helpers
 src/ui/journal.rs        Pocket Journal tabs and detail pages
 src/ui/result.rs         Catch the Stars result card
 src/recorder.rs          opt-in deterministic captures for the README GIFs
-assets/                  README GIF and social preview
+assets/                  README GIF, sprites, and Blender model exports
+assets/models/           Blender source scene + deterministic .tmesh export
+tools/blender/           Blender model builder used through Blender Lab MCP
 tools/record-gif/        Termagotchi GIF storyboards; rendering/encoding via termrec
 .github/FUNDING.yml      GitHub Sponsors button configuration
 .github/workflows/       CI and cross-platform release workflows
@@ -224,6 +232,18 @@ python3 tools/record-gif/build_styles_gif.py --preview  # QA frames only, no enc
 ```
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.
+
+### Regenerating sprites from the Blender models
+
+The front and side-view pet sprites are generated from the Blender character models in [`assets/models/termagotchi.blend`](assets/models/termagotchi.blend). The model builder ([`tools/blender/build_termagotchi.py`](tools/blender/build_termagotchi.py)) exports a deterministic `.tmesh`; Termforge’s software 3D viewport projects it to 2D and the `pixel_art` module converts that render into the embedded sprite text assets.
+
+```sh
+# Optional: author/review the scene interactively via the Blender Lab MCP add-on.
+# Run the builder inside Blender (MCP execute_blender_code or --background --python)
+tools/blender/regenerate_sprites.sh
+```
+
+The script rebuilds all five sprite families in `assets/models/termagotchi.{blend,tmesh}` with Blender and regenerates the front sprites plus the two-frame `*_side_a` / `*_side_b` walking poses in `assets/sprites/` (`classic_*` assets keep their original unprefixed filenames). Output is deterministic: running it twice produces identical `.txt` files.
 
 ---
 

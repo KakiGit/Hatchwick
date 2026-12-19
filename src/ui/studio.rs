@@ -1,7 +1,10 @@
 //! Interactive 3D companion studio rendered through the shell game engine.
 
-use crate::game::{Game, Species, Stage};
-use termforge::{EngineGraphics, Mesh, Rgb as EngineRgb, Vec3};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::game::{Game, Species, SpriteSet, Stage};
+use termforge::{EngineGraphics, Mesh, Rgb as EngineRgb, Vec3, Vertex};
 
 use super::pixel::Rgb as PixelRgb;
 use super::sprites::{Palette, sprite_for};
@@ -74,7 +77,9 @@ fn clipped(text: &str, max_chars: usize) -> String {
 
 #[derive(Clone, Copy)]
 struct PetColors {
+    outline: EngineRgb,
     body: EngineRgb,
+    light: EngineRgb,
     shade: EngineRgb,
     belly: EngineRgb,
     cheek: EngineRgb,
@@ -83,13 +88,14 @@ struct PetColors {
     accent: EngineRgb,
     accent_hi: EngineRgb,
     mouth: EngineRgb,
-    gold: EngineRgb,
 }
 
 impl PetColors {
     fn from_palette(palette: &Palette) -> Self {
         Self {
+            outline: convert(palette.outline),
             body: convert(palette.body),
+            light: convert(palette.light),
             shade: convert(palette.shade),
             belly: convert(palette.belly),
             cheek: convert(palette.cheek),
@@ -98,7 +104,23 @@ impl PetColors {
             accent: convert(palette.accent),
             accent_hi: convert(palette.accent_hi),
             mouth: convert(palette.mouth),
-            gold: convert(palette.gold),
+        }
+    }
+
+    fn for_class(self, class: char) -> EngineRgb {
+        match class {
+            'o' => self.outline,
+            'b' => self.body,
+            'l' => self.light,
+            'd' => self.shade,
+            'p' => self.belly,
+            'c' => self.cheek,
+            'e' => self.eye,
+            'w' => self.eye_hi,
+            'a' => self.accent,
+            'h' => self.accent_hi,
+            'm' => self.mouth,
+            _ => self.body,
         }
     }
 }
@@ -107,12 +129,114 @@ fn convert(color: PixelRgb) -> EngineRgb {
     EngineRgb::new(color.r, color.g, color.b)
 }
 
+struct RawTriangle {
+    class: char,
+    points: [Vec3; 3],
+}
+
+static STUDIO_TMESH: &str = include_str!("../../assets/models/termagotchi.tmesh");
+
+fn studio_models() -> &'static HashMap<String, Vec<RawTriangle>> {
+    static MODELS: OnceLock<HashMap<String, Vec<RawTriangle>>> = OnceLock::new();
+    MODELS.get_or_init(|| parse_studio_tmesh(STUDIO_TMESH))
+}
+
+fn parse_studio_tmesh(text: &str) -> HashMap<String, Vec<RawTriangle>> {
+    let mut models = HashMap::new();
+    let mut current: Option<(String, Vec<RawTriangle>)> = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("sprite") => {
+                let name = parts.next().map(str::to_string);
+                let view = parts.next();
+                current = match (name, view) {
+                    (Some(name), Some("front")) => Some((name, Vec::new())),
+                    _ => None,
+                };
+            }
+            Some("tri") => {
+                let Some((_, tris)) = current.as_mut() else {
+                    continue;
+                };
+                let Some(class) = parts.next().and_then(|token| token.chars().next()) else {
+                    continue;
+                };
+                let mut values = [0.0_f32; 9];
+                let mut complete = true;
+                for value in &mut values {
+                    match parts.next().and_then(|token| token.parse::<f32>().ok()) {
+                        Some(parsed) => *value = parsed,
+                        None => {
+                            complete = false;
+                            break;
+                        }
+                    }
+                }
+                if complete {
+                    tris.push(RawTriangle {
+                        class,
+                        points: [
+                            Vec3::new(values[0], values[1], values[2]),
+                            Vec3::new(values[3], values[4], values[5]),
+                            Vec3::new(values[6], values[7], values[8]),
+                        ],
+                    });
+                }
+            }
+            Some("endsprite") => {
+                if let Some((name, tris)) = current.take() {
+                    models.insert(name, tris);
+                }
+            }
+            _ => {}
+        }
+    }
+    models
+}
+
+fn model_name(game: &Game) -> String {
+    if game.stage == Stage::Egg {
+        return "egg".to_string();
+    }
+    let prefix = match game.sprite_set() {
+        SpriteSet::Classic => "",
+        SpriteSet::Floaty => "floaty_",
+        SpriteSet::Ember => "ember_",
+        SpriteSet::Tide => "tide_",
+        SpriteSet::Sprout => "sprout_",
+    };
+    let base = match game.stage {
+        Stage::Egg => "egg",
+        Stage::Baby => "baby",
+        Stage::Child => "child",
+        Stage::Teen => "teen",
+        Stage::Adult | Stage::Elder => match game.species {
+            Species::Spark => "adult_spark",
+            Species::Pebble => "adult_pebble",
+            _ => "adult_dewdrop",
+        },
+    };
+    format!("{prefix}{base}")
+}
+
 pub(crate) fn companion_mesh(game: &Game, time: f64) -> Mesh {
     let sprite = sprite_for(game);
     let colors = PetColors::from_palette(&sprite.palette);
-    let mut mesh = Mesh::new();
+    let mut mesh = pedestal_mesh();
+    let lift = if game.stage != Stage::Egg && game.sprite_set().floats() {
+        0.10 + (time * 2.0).sin() as f32 * 0.035
+    } else {
+        0.045 + (time * 2.1).sin() as f32 * 0.025
+    };
+    if let Some(triangles) = studio_models().get(&model_name(game)) {
+        append_triangles(&mut mesh, triangles, colors, lift);
+    }
+    mesh
+}
 
-    // Pedestal and a warm gold rim.
+fn pedestal_mesh() -> Mesh {
+    let mut mesh = Mesh::new();
     mesh.merge(&Mesh::cylinder(
         Vec3::new(0.0, -0.14, 0.0),
         1.18,
@@ -134,258 +258,96 @@ pub(crate) fn companion_mesh(game: &Game, time: f64) -> Mesh {
         PEDESTAL_RIM,
         40,
     ));
-
-    let bob = (time * 2.1).sin() as f32 * 0.025;
-    if game.stage == Stage::Egg {
-        build_egg(&mut mesh, &colors, bob);
-    } else {
-        let scale = stage_scale(game.stage);
-        build_creature(&mut mesh, &colors, game.stage, game.species, scale, bob);
-    }
     mesh
 }
 
-fn stage_scale(stage: Stage) -> f32 {
-    match stage {
-        Stage::Egg => 1.0,
-        Stage::Baby => 0.84,
-        Stage::Child => 0.92,
-        Stage::Teen => 1.0,
-        Stage::Adult => 1.06,
-        Stage::Elder => 1.08,
-    }
-}
-
-fn build_egg(mesh: &mut Mesh, colors: &PetColors, bob: f32) {
-    let center = Vec3::new(0.0, 0.84 + bob, 0.0);
-    mesh.merge(&Mesh::sphere(
-        center,
-        Vec3::new(0.64, 0.86, 0.64),
-        colors.body,
-        32,
-        20,
-    ));
-    mesh.merge(&Mesh::sphere(
-        Vec3::new(0.0, 0.62 + bob, 0.16),
-        Vec3::new(0.47, 0.55, 0.49),
-        colors.belly,
-        24,
-        16,
-    ));
-    let spots = [
-        (Vec3::new(0.30, 1.22 + bob, 0.43), 0.14, colors.accent),
-        (Vec3::new(-0.34, 0.97 + bob, 0.45), 0.12, colors.accent_hi),
-        (Vec3::new(0.18, 0.52 + bob, 0.58), 0.10, colors.accent),
-        (Vec3::new(-0.24, 1.46 + bob, 0.26), 0.08, colors.accent_hi),
-        (Vec3::new(0.50, 0.82 + bob, 0.16), 0.08, colors.accent_hi),
-    ];
-    for (position, radius, color) in spots {
-        mesh.merge(&Mesh::sphere(
-            position,
-            Vec3::new(radius, radius * 0.9, radius * 0.55),
-            color,
-            16,
-            10,
-        ));
-    }
-}
-
-fn build_creature(
-    mesh: &mut Mesh,
-    colors: &PetColors,
-    stage: Stage,
-    species: Species,
-    s: f32,
-    bob: f32,
-) {
-    let up = bob;
-    // Feet stay planted on the pedestal while the body breathes.
-    for side in [-1.0_f32, 1.0] {
-        mesh.merge(&Mesh::sphere(
-            Vec3::new(side * 0.25 * s, 0.12, 0.20 * s),
-            Vec3::new(0.22 * s, 0.12 * s, 0.28 * s),
-            colors.shade,
-            20,
-            12,
-        ));
-    }
-    // Tail.
-    mesh.merge(&Mesh::sphere(
-        Vec3::new(0.0, 0.58 * s + up, -0.46 * s),
-        Vec3::new(0.19 * s, 0.19 * s, 0.22 * s),
-        colors.accent,
-        18,
-        12,
-    ));
-    // Body and belly.
-    mesh.merge(&Mesh::sphere(
-        Vec3::new(0.0, 0.68 * s + up, 0.0),
-        Vec3::new(0.50 * s, 0.56 * s, 0.44 * s),
-        colors.body,
-        28,
-        18,
-    ));
-    mesh.merge(&Mesh::sphere(
-        Vec3::new(0.0, 0.64 * s + up, 0.25 * s),
-        Vec3::new(0.33 * s, 0.39 * s, 0.28 * s),
-        colors.belly,
-        22,
-        14,
-    ));
-    // Arms.
-    for side in [-1.0_f32, 1.0] {
-        mesh.merge(&Mesh::sphere(
-            Vec3::new(side * 0.52 * s, 0.78 * s + up, 0.06 * s),
-            Vec3::new(0.14 * s, 0.25 * s, 0.16 * s),
-            colors.body,
-            18,
-            12,
-        ));
-    }
-    // Head.
-    let head = Vec3::new(0.0, 1.42 * s + up, 0.0);
-    mesh.merge(&Mesh::sphere(
-        head,
-        Vec3::new(0.58 * s, 0.53 * s, 0.52 * s),
-        colors.body,
-        30,
-        20,
-    ));
-    // Ears.
-    for side in [-1.0_f32, 1.0] {
-        mesh.merge(&Mesh::cone(
-            Vec3::new(side * 0.40 * s, 1.80 * s + up, -0.02 * s),
-            0.18 * s,
-            0.50 * s,
-            colors.accent,
-            20,
-        ));
-        mesh.merge(&Mesh::sphere(
-            Vec3::new(side * 0.40 * s, 1.87 * s + up, 0.07 * s),
-            Vec3::new(0.075 * s, 0.16 * s, 0.06 * s),
-            colors.accent_hi,
-            14,
-            8,
-        ));
-    }
-    // Face: eyes, highlights, cheeks, nose.
-    for side in [-1.0_f32, 1.0] {
-        let eye = Vec3::new(side * 0.23 * s, 1.47 * s + up, 0.45 * s);
-        mesh.merge(&Mesh::sphere(
-            eye,
-            Vec3::new(0.105 * s, 0.14 * s, 0.09 * s),
-            colors.eye,
-            18,
-            12,
-        ));
-        mesh.merge(&Mesh::sphere(
-            eye + Vec3::new(0.035 * s, 0.045 * s, 0.07 * s),
-            Vec3::new(0.038 * s, 0.045 * s, 0.03 * s),
-            colors.eye_hi,
-            12,
-            8,
-        ));
-        mesh.merge(&Mesh::sphere(
-            Vec3::new(side * 0.40 * s, 1.30 * s + up, 0.39 * s),
-            Vec3::new(0.11 * s, 0.075 * s, 0.06 * s),
-            colors.cheek,
-            14,
-            8,
-        ));
-    }
-    mesh.merge(&Mesh::sphere(
-        Vec3::new(0.0, 1.36 * s + up, 0.54 * s),
-        Vec3::new(0.05 * s, 0.042 * s, 0.04 * s),
-        colors.mouth,
-        12,
-        8,
-    ));
-
-    if matches!(stage, Stage::Adult | Stage::Elder) {
-        add_species_crown(mesh, colors, species, s, up);
-    }
-}
-
-fn add_species_crown(mesh: &mut Mesh, colors: &PetColors, species: Species, s: f32, up: f32) {
-    let top = 1.92 * s + up;
-    match species {
-        Species::Spark => {
-            mesh.merge(&Mesh::cone(
-                Vec3::new(0.0, top, 0.0),
-                0.24 * s,
-                0.62 * s,
-                colors.gold,
-                20,
-            ));
-            for side in [-1.0_f32, 1.0] {
-                mesh.merge(&Mesh::cone(
-                    Vec3::new(side * 0.28 * s, top - 0.04 * s, 0.0),
-                    0.13 * s,
-                    0.34 * s,
-                    colors.accent,
-                    16,
-                ));
-            }
+fn append_triangles(mesh: &mut Mesh, triangles: &[RawTriangle], colors: PetColors, lift: f32) {
+    for triangle in triangles {
+        let [a, b, c] = triangle.points;
+        let normal = (b - a).cross(c - a).normalize();
+        if normal.length() < 1e-4 {
+            continue;
         }
-        Species::Dewdrop => {
-            mesh.merge(&Mesh::cylinder(
-                Vec3::new(0.0, top + 0.08 * s, 0.0),
-                0.045 * s,
-                0.22 * s,
-                colors.accent,
-                12,
-            ));
-            for side in [-1.0_f32, 1.0] {
-                mesh.merge(&Mesh::sphere(
-                    Vec3::new(side * 0.20 * s, top + 0.24 * s, 0.0),
-                    Vec3::new(0.22 * s, 0.075 * s, 0.06 * s),
-                    colors.accent_hi,
-                    18,
-                    10,
-                ));
-            }
+        let color = colors.for_class(triangle.class);
+        let base = mesh.vertices.len() as u32;
+        for point in [a, b, c] {
+            let shifted = Vec3::new(point.x, point.y + lift, point.z);
+            mesh.vertices.push(Vertex::new(shifted, normal, color));
         }
-        _ => {
-            for (x, height, color) in [
-                (-0.28 * s, 0.34 * s, colors.accent),
-                (0.0, 0.54 * s, colors.accent_hi),
-                (0.28 * s, 0.34 * s, colors.accent),
-            ] {
-                mesh.merge(&Mesh::cone(
-                    Vec3::new(x, top - 0.04 * s, 0.0),
-                    0.13 * s,
-                    height,
-                    color,
-                    16,
-                ));
-            }
-        }
+        mesh.indices.extend([base, base + 1, base + 2]);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Game;
+    use crate::game::{Game, SpriteSet};
 
     #[test]
-    fn mesh_builds_for_every_stage_and_adult_species() {
+    fn tmesh_contains_front_models_for_every_family_and_stage() {
+        let models = studio_models();
+        for family in ["", "floaty_", "ember_", "tide_", "sprout_"] {
+            for base in [
+                "baby",
+                "child",
+                "teen",
+                "adult_dewdrop",
+                "adult_spark",
+                "adult_pebble",
+            ] {
+                let name = format!("{family}{base}");
+                assert!(models.contains_key(&name), "missing studio model {name}");
+            }
+        }
+        assert!(models.contains_key("egg"));
+    }
+
+    #[test]
+    fn studio_mesh_builds_from_tmesh_for_every_family_stage_and_species() {
+        for set in SpriteSet::ALL {
+            let mut game = Game::new("Mochi", 1, 9);
+            game.set_sprite_set(set);
+            for (stage, species) in [
+                (Stage::Egg, Species::None),
+                (Stage::Baby, Species::None),
+                (Stage::Child, Species::None),
+                (Stage::Teen, Species::None),
+                (Stage::Adult, Species::Spark),
+                (Stage::Adult, Species::Dewdrop),
+                (Stage::Adult, Species::Pebble),
+                (Stage::Elder, Species::Spark),
+            ] {
+                game.stage = stage;
+                game.species = species;
+                let mesh = companion_mesh(&game, 0.0);
+                assert!(
+                    !mesh.is_empty(),
+                    "missing mesh for {set:?} {stage:?} {species:?}"
+                );
+                assert!(mesh.triangle_count() > 100);
+            }
+        }
+    }
+
+    #[test]
+    fn different_families_have_different_studio_geometry() {
         let mut game = Game::new("Mochi", 1, 9);
-        for (stage, species) in [
-            (Stage::Egg, Species::None),
-            (Stage::Baby, Species::None),
-            (Stage::Child, Species::None),
-            (Stage::Teen, Species::None),
-            (Stage::Adult, Species::Spark),
-            (Stage::Adult, Species::Dewdrop),
-            (Stage::Adult, Species::Pebble),
-            (Stage::Elder, Species::Spark),
-        ] {
-            game.stage = stage;
-            game.species = species;
+        game.stage = Stage::Child;
+        let mut shapes = Vec::new();
+        for set in SpriteSet::ALL {
+            game.set_sprite_set(set);
             let mesh = companion_mesh(&game, 0.0);
-            assert!(!mesh.is_empty(), "missing mesh for {stage:?} {species:?}");
-            assert!(mesh.triangle_count() > 100);
+            shapes.push(
+                mesh.vertices
+                    .iter()
+                    .map(|vertex| vertex.position)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        for (index, shape) in shapes.iter().enumerate() {
+            for other in &shapes[index + 1..] {
+                assert_ne!(shape, other);
+            }
         }
     }
 }

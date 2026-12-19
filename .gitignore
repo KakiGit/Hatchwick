@@ -6,3 +6,7 @@ save.txt
 # Local secrets / environment files
 env
 .env
+
+# Keep generated sprite/model assets trackable even if a global gitignore hides assets/.
+!assets/
+*.blend1

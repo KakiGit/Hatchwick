@@ -1,7 +1,9 @@
 pub mod app;
 pub mod assets;
 pub mod clock;
+pub mod debug_console;
 pub mod game;
+pub mod names;
 mod prefs;
 #[cfg(feature = "demo-recorder")]
 pub mod recorder;

@@ -6,7 +6,7 @@ use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, Stage};
 use termforge::EngineGraphics;
 
 use super::pixel::{PixelCanvas, Rgb, hash2};
-use super::sprites::{PetSprite, sprite_for};
+use super::sprites::{PetSprite, SpriteView, sprite_for, sprite_for_view};
 use super::{Canvas, blit_cells};
 
 const HEART: Rgb = Rgb::hex(0xFF7FA8);
@@ -155,6 +155,7 @@ pub(crate) fn draw_scene(
     scene_rows: i32,
     game: &Game,
     anim: f64,
+    wander: f64,
     night: f64,
     effect: Option<Effect>,
     bubble: Option<&str>,
@@ -171,6 +172,7 @@ pub(crate) fn draw_scene(
         scene_rows,
         game,
         anim,
+        wander,
         night,
         effect,
         bubble,
@@ -191,6 +193,7 @@ pub(crate) fn draw_scene_in(
     area_h: i32,
     game: &Game,
     anim: f64,
+    wander: f64,
     night: f64,
     effect: Option<Effect>,
     bubble: Option<&str>,
@@ -219,8 +222,29 @@ pub(crate) fn draw_scene_in(
     };
 
     let scale = if pixel_h >= 60 && cell_w >= 100 { 2 } else { 1 };
-    let sprite = sprite_for(game);
-    let metrics = pet_metrics(w, ground_y, &sprite, scale, pixels.horizontal_scale());
+    let hscale = pixels.horizontal_scale();
+    let front_sprite = sprite_for(game);
+    let walk_width = front_sprite.width * scale * hscale;
+    let margin = (3 * scale * hscale).max(2);
+    let min_center = margin + walk_width / 2;
+    let max_center = (w - margin - walk_width / 2).max(min_center);
+    let span = max_center - min_center;
+    let walk_speed = 7.2 * f64::from(scale * hscale);
+    let walk = walk_state(game, effect, wander, span, walk_speed, reduce_motion);
+    let view = if game.stage == Stage::Egg || walk.facing == Facing::Front {
+        SpriteView::Front
+    } else if (wander * 8.0).sin() >= 0.0 {
+        SpriteView::SideA
+    } else {
+        SpriteView::SideB
+    };
+    let sprite = if view == SpriteView::Front {
+        front_sprite
+    } else {
+        sprite_for_view(game, view)
+    };
+    let center_x = min_center + (span as f64 * walk.progress).round() as i32;
+    let metrics = pet_metrics(w, ground_y, &sprite, scale, hscale, center_x);
 
     let sky = Sky {
         horizon,
@@ -238,22 +262,49 @@ pub(crate) fn draw_scene_in(
     draw_petals(&mut pixels, &colors, horizon, w, ambient_t, night);
     draw_fireflies(&mut pixels, &colors, horizon, pixel_h, w, ambient_t, night);
 
+    let pose = pet_pose(metrics, game, effect, pet_t, wander, walk, reduce_motion);
     draw_shadow(
         &mut pixels,
         &colors,
-        metrics,
+        pose.metrics,
         ground_y.min(pixel_h - 1),
         pet_t,
         game,
         reduce_motion,
     );
-    let pose = pet_pose(w, metrics, game, effect, pet_t, reduce_motion);
+    if walk.walking {
+        let direction = match walk.facing {
+            Facing::Right => -1.0,
+            Facing::Left => 1.0,
+            Facing::Front => 0.0,
+        };
+        draw_walk_dust(
+            &mut pixels,
+            &colors,
+            pose.metrics,
+            ground_y.min(pixel_h - 1),
+            wander,
+            direction,
+        );
+    }
     if game.alive && game.stage != Stage::Egg {
         // Companion ornaments sit behind the pet so translucent sparkles and
         // wings never tint the pet's palette near its ears or face.
         draw_fairy(&mut pixels, pose.metrics, ambient_t);
     }
-    let pet = draw_pet(&mut pixels, &sprite, game, anim, pet_t, pose);
+    let flip = walk.facing == Facing::Left;
+    let pet = draw_pet(
+        &mut pixels,
+        &sprite,
+        game,
+        anim,
+        pet_t,
+        pose,
+        view,
+        flip,
+        wander,
+        walk,
+    );
     if !game.alive {
         draw_halo(&mut pixels, pet, &sprite);
     }
@@ -279,9 +330,15 @@ pub(crate) fn draw_scene_in(
     blit_cells(canvas, &surface, area_x, area_y);
 
     if let Some(text) = bubble {
-        // Only float a bubble when there is clear sky above the pet.
-        if pet.base_top.max(0) / 2 >= 5 {
-            draw_bubble_at(canvas, area_x, area_y, cell_w, pet, text);
+        // Anchor the bubble to the ground-level pet top so strolling and
+        // hopping do not make the bubble jitter vertically.
+        let anchor = Metrics {
+            base_top: metrics.base_top,
+            ..pet
+        };
+        // Only float a bubble when there is a little clear sky above the pet.
+        if anchor.base_top.max(0) / 2 >= 3 {
+            draw_bubble_at(canvas, area_x, area_y, cell_w, anchor, text, hscale);
         }
     }
 }
@@ -292,11 +349,20 @@ struct Sky {
     scale: i32,
 }
 
-fn pet_metrics(width: i32, ground_y: i32, sprite: &PetSprite, scale: i32, hscale: i32) -> Metrics {
+fn pet_metrics(
+    width: i32,
+    ground_y: i32,
+    sprite: &PetSprite,
+    scale: i32,
+    hscale: i32,
+    center_x: i32,
+) -> Metrics {
     let pet_w = sprite.width * scale * hscale;
     let pet_h = sprite.height * scale;
+    let min_center = pet_w / 2;
+    let max_center = (width - pet_w / 2).max(min_center);
     Metrics {
-        center_x: width / 2,
+        center_x: center_x.clamp(min_center, max_center),
         base_top: (ground_y - pet_h).max(0),
         width: pet_w,
         height: pet_h,
@@ -618,7 +684,12 @@ fn draw_shadow(
     } else {
         (pet_t * 2.0).sin().max(0.0) * 1.5 * f64::from(metrics.scale)
     };
-    let rx = ((metrics.width as f64) * 0.30 * (1.0 - hop * 0.06)).round() as i32;
+    let (rx_factor, alpha) = if game.sprite_set().floats() {
+        (0.24, 0.24)
+    } else {
+        (0.30, 0.34)
+    };
+    let rx = ((metrics.width as f64) * rx_factor * (1.0 - hop * 0.06)).round() as i32;
     let ry = (2 * metrics.scale).max(2);
     pixels.ellipse_blend(
         metrics.center_x,
@@ -626,8 +697,114 @@ fn draw_shadow(
         rx.max(3 * metrics.hscale),
         ry,
         colors.shadow,
-        0.34,
+        alpha,
     );
+}
+
+fn draw_walk_dust(
+    pixels: &mut PixelCanvas,
+    colors: &Colors,
+    pet: Metrics,
+    ground_y: i32,
+    wander: f64,
+    direction: f64,
+) {
+    if direction == 0.0 {
+        return;
+    }
+    let s = pet.scale;
+    let sf = f64::from(s);
+    let hx = pixels.horizontal_scale();
+    for index in 0..3 {
+        let phase = (wander * 2.3 + index as f64 * 0.31).rem_euclid(1.0);
+        let alpha = (1.0 - phase) * 0.5;
+        let travel = f64::from(pet.width) * 0.36 + phase * 10.0 * sf * f64::from(hx);
+        let x = pet.center_x + (direction * travel).round() as i32;
+        let y = ground_y - (1 + index % 2) * s - (phase * 2.5 * sf) as i32;
+        pixels.blend_rect(x, y, (s * hx).max(1), s.max(1), colors.cloud, alpha);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Facing {
+    Front,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WalkState {
+    progress: f64,
+    facing: Facing,
+    walking: bool,
+    pause_t: f64,
+}
+
+const WANDER_PAUSE_SECS: f64 = 1.8;
+
+fn walk_state(
+    game: &Game,
+    effect: Option<Effect>,
+    wander: f64,
+    span: i32,
+    speed: f64,
+    reduce_motion: bool,
+) -> WalkState {
+    let still = WalkState {
+        progress: 0.5,
+        facing: Facing::Front,
+        walking: false,
+        pause_t: 0.0,
+    };
+    if reduce_motion || game.stage == Stage::Egg || span <= 1 || speed <= 0.0 {
+        return still;
+    }
+    let state = walk_path(wander, span, speed);
+    if !game.alive || game.asleep || effect.is_some() {
+        return WalkState {
+            progress: state.progress,
+            facing: Facing::Front,
+            walking: false,
+            pause_t: 0.0,
+        };
+    }
+    state
+}
+
+fn walk_path(t: f64, span_px: i32, speed: f64) -> WalkState {
+    let walk_time = (f64::from(span_px) / speed).max(0.2);
+    let pause = WANDER_PAUSE_SECS;
+    let cycle = 2.0 * walk_time + 2.0 * pause;
+    let phase = (t + walk_time * 0.5).rem_euclid(cycle);
+    if phase < walk_time {
+        WalkState {
+            progress: phase / walk_time,
+            facing: Facing::Right,
+            walking: true,
+            pause_t: 0.0,
+        }
+    } else if phase < walk_time + pause {
+        WalkState {
+            progress: 1.0,
+            facing: Facing::Front,
+            walking: false,
+            pause_t: phase - walk_time,
+        }
+    } else if phase < 2.0 * walk_time + pause {
+        WalkState {
+            progress: 1.0 - (phase - walk_time - pause) / walk_time,
+            facing: Facing::Left,
+            walking: true,
+            pause_t: 0.0,
+        }
+    } else {
+        WalkState {
+            progress: 0.0,
+            facing: Facing::Front,
+            walking: false,
+            pause_t: phase - (2.0 * walk_time + pause),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -637,11 +814,12 @@ struct PetPose {
 }
 
 fn pet_pose(
-    pixels_width: i32,
     metrics: Metrics,
     game: &Game,
     effect: Option<Effect>,
     pet_t: f64,
+    wander: f64,
+    walk: WalkState,
     reduce_motion: bool,
 ) -> PetPose {
     let s = metrics.scale;
@@ -676,12 +854,40 @@ fn pet_pose(
         });
 
     if alive && game.stage != Stage::Egg {
+        let floats = game.sprite_set().floats();
         if game.asleep {
             dy = (pet_t * 1.2).sin() * 0.6 * sf;
+            if floats {
+                dy -= 1.0 * sf;
+            }
         } else {
-            dy = (pet_t * 2.0).sin() * 0.8 * sf;
-            if game.mood() == "Happy" && effect.is_none() {
-                dy -= (pet_t * 4.0).sin().abs() * 1.4 * sf;
+            if floats {
+                let hover = if walk.walking {
+                    1.9 + (wander * 4.0).sin() * 0.45
+                } else {
+                    1.7 + (pet_t * 2.0).sin() * 0.45
+                };
+                dy -= hover * sf;
+                if walk.walking {
+                    dx += (wander * 4.0).sin() * 0.3 * sf;
+                }
+            } else if walk.walking {
+                let step = (wander * 8.0).sin().abs();
+                dy -= step * 1.2 * sf;
+                dx += (wander * 4.0).sin() * 0.35 * sf;
+            } else {
+                dy = (pet_t * 2.0).sin() * 0.8 * sf;
+                if game.mood() == "Happy" && effect.is_none() {
+                    dy -= (pet_t * 4.0).sin().abs() * 1.4 * sf;
+                }
+                if walk.facing == Facing::Front
+                    && effect.is_none()
+                    && walk.pause_t > 0.0
+                    && walk.pause_t < 0.32
+                {
+                    let u = walk.pause_t / 0.32;
+                    dy -= (u * PI).sin() * 1.6 * sf;
+                }
             }
             if hopping && let Some(effect) = effect {
                 let progress = (effect.age / effect.duration).clamp(0.0, 1.0);
@@ -711,7 +917,7 @@ fn pet_pose(
 
     // Align the pet to the cell pixel grid so HD quadrant cells never split
     // an art column across two neighboring pixels.
-    let mut ox = (pixels_width - metrics.width) / 2 + (dx * f64::from(hx)).round() as i32;
+    let mut ox = metrics.center_x - metrics.width / 2 + (dx * f64::from(hx)).round() as i32;
     ox -= ox.rem_euclid(hx);
     let oy = metrics.base_top + dy.round() as i32;
     PetPose {
@@ -727,6 +933,7 @@ fn pet_pose(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_pet(
     pixels: &mut PixelCanvas,
     sprite: &PetSprite,
@@ -734,6 +941,10 @@ fn draw_pet(
     anim: f64,
     pet_t: f64,
     pose: PetPose,
+    view: SpriteView,
+    flip: bool,
+    wander: f64,
+    walk: WalkState,
 ) -> Metrics {
     let metrics = pose.metrics;
     let s = metrics.scale;
@@ -751,21 +962,36 @@ fn draw_pet(
     let sick_tint = alive && game.sick && !game.asleep;
     let eyes = sprite.eye_clusters();
     let center_row = f64::from(sprite.height) * 0.5;
+    let cx = sprite.width / 2;
 
-    for (art_y, row) in sprite.rows.iter().enumerate() {
-        let row_shift = if game.stage == Stage::Egg {
+    let map_x = |art_x: i32| -> i32 {
+        if flip {
+            sprite.width - 1 - art_x
+        } else {
+            art_x
+        }
+    };
+    let row_shift = |art_y: usize| -> i32 {
+        if game.stage == Stage::Egg {
             (((art_y as f64 - center_row) * egg_amp * (anim * egg_angle).sin()) * sf).round() as i32
+        } else if walk.walking && view.is_side() {
+            (((art_y as f64 - center_row) * 0.085 * (wander * 4.0).sin()) * sf).round() as i32
         } else {
             0
-        };
+        }
+    };
+
+    for (art_y, row) in sprite.rows.iter().enumerate() {
+        let shift = row_shift(art_y);
         for (art_x, ch) in row.chars().enumerate() {
             let mapped = if ch == 'e' || ch == 'w' { 'b' } else { ch };
             let Some(color) = map_pet_color(mapped, &sprite.palette, sick_tint) else {
                 continue;
             };
+            let draw_x = map_x(art_x as i32);
             paint_art_pixel(
                 pixels,
-                ox + row_shift * hx + art_x as i32 * sx,
+                ox + (draw_x + shift) * sx,
                 oy + art_y as i32 * s,
                 s,
                 color,
@@ -775,6 +1001,7 @@ fn draw_pet(
 
     if alive && !closed {
         for (art_y, row) in sprite.rows.iter().enumerate() {
+            let shift = row_shift(art_y);
             for (art_x, ch) in row.chars().enumerate() {
                 let color = match ch {
                     'e' => sprite.palette.eye,
@@ -783,7 +1010,7 @@ fn draw_pet(
                 };
                 paint_art_pixel(
                     pixels,
-                    ox + art_x as i32 * sx,
+                    ox + (map_x(art_x as i32) + shift) * sx,
                     oy + art_y as i32 * s,
                     s,
                     color,
@@ -792,10 +1019,11 @@ fn draw_pet(
         }
     } else {
         for eye in &eyes {
+            let shift = row_shift(eye.max_y as usize);
             for art_x in eye.min_x..=eye.max_x {
                 paint_art_pixel(
                     pixels,
-                    ox + art_x * sx,
+                    ox + (map_x(art_x) + shift) * sx,
                     oy + eye.max_y * s,
                     s,
                     sprite.palette.eye,
@@ -805,11 +1033,12 @@ fn draw_pet(
     }
 
     if egg_urgent && alive {
-        let crack = [(6, 5), (5, 6), (6, 7), (7, 8), (6, 9)];
+        let crack = [(cx, 5), (cx - 1, 6), (cx, 7), (cx + 1, 8), (cx, 9)];
+        let shift = row_shift(7);
         for (art_x, art_y) in crack {
             paint_art_pixel(
                 pixels,
-                ox + art_x * sx,
+                ox + (map_x(art_x) + shift) * sx,
                 oy + art_y * s,
                 s,
                 sprite.palette.outline,
@@ -818,14 +1047,32 @@ fn draw_pet(
     }
 
     if game.stage == Stage::Elder && alive {
-        let cx = sprite.width / 2;
+        let shift = row_shift(1);
         for art_x in (cx - 3)..=(cx + 3) {
-            paint_art_pixel(pixels, ox + art_x * sx, oy + 2 * s, s, sprite.palette.gold);
+            paint_art_pixel(
+                pixels,
+                ox + (map_x(art_x) + shift) * sx,
+                oy + 2 * s,
+                s,
+                sprite.palette.gold,
+            );
         }
         for art_x in [cx - 3, cx, cx + 3] {
-            paint_art_pixel(pixels, ox + art_x * sx, oy + s, s, sprite.palette.gold);
+            paint_art_pixel(
+                pixels,
+                ox + (map_x(art_x) + shift) * sx,
+                oy + s,
+                s,
+                sprite.palette.gold,
+            );
         }
-        paint_art_pixel(pixels, ox + cx * sx, oy + 2 * s, s, sprite.palette.gem);
+        paint_art_pixel(
+            pixels,
+            ox + (map_x(cx) + shift) * sx,
+            oy + 2 * s,
+            s,
+            sprite.palette.gem,
+        );
     }
 
     metrics
@@ -1162,6 +1409,7 @@ fn draw_bubble_at(
     width: i32,
     pet: Metrics,
     text: &str,
+    hscale: i32,
 ) {
     let max_inner = (width - 8).clamp(16, 42) as usize;
     let lines = wrap_text(text, max_inner, 2);
@@ -1180,7 +1428,10 @@ fn draw_bubble_at(
     let top_rel = (pet_top_rel - lines.len() as i32 - 3).max(1);
     let bottom_rel = top_rel + bubble_h - 1;
     let tail_rel = bottom_rel + 1;
-    let x = offset_x + ((width - bubble_w) / 2).max(1);
+    let pet_col = pet.center_x / hscale.max(1);
+    let local_x = (pet_col - bubble_w / 2).clamp(1, (width - bubble_w - 1).max(1));
+    let x = offset_x + local_x;
+    let tail_x = offset_x + pet_col.clamp(local_x + 1, (local_x + bubble_w - 2).max(local_x + 1));
     let y = scene_top + top_rel;
 
     let paper = PAPER.color();
@@ -1205,7 +1456,7 @@ fn draw_bubble_at(
         let text_x = x + 2 + (inner_w - line.chars().count() as i32) / 2;
         canvas.text_on(text_x, y + 1 + index as i32, line, ink, paper, false);
     }
-    canvas.put(x + bubble_w / 2, scene_top + tail_rel, '▼', edge);
+    canvas.put(tail_x, scene_top + tail_rel, '▼', edge);
 }
 
 /// Default friendly line for the bubble when no event has been logged yet.
@@ -1461,5 +1712,66 @@ mod tests {
         game.satiety = 80.0;
         game.asleep = true;
         assert!(default_bubble(&game).contains("Zzz"));
+    }
+    #[test]
+    fn walk_path_paces_between_edges_with_front_pauses() {
+        let start = walk_path(0.0, 100, 10.0);
+        assert_eq!(start.facing, Facing::Right);
+        assert!(start.walking);
+        assert!((start.progress - 0.5).abs() < 1e-6);
+
+        let at_right = walk_path(5.0, 100, 10.0);
+        assert_eq!(at_right.facing, Facing::Front);
+        assert!(!at_right.walking);
+        assert!((at_right.progress - 1.0).abs() < 1e-6);
+
+        let turning = walk_path(6.0, 100, 10.0);
+        assert_eq!(turning.facing, Facing::Front);
+        assert!(turning.pause_t > 0.0);
+
+        let heading_left = walk_path(16.0, 100, 10.0);
+        assert_eq!(heading_left.facing, Facing::Left);
+        assert!(heading_left.walking);
+        assert!(heading_left.progress < 0.5);
+
+        for step in 0..500 {
+            let state = walk_path(step as f64 * 0.13, 100, 10.0);
+            assert!((0.0..=1.0).contains(&state.progress));
+            assert_eq!(
+                state.walking,
+                matches!(state.facing, Facing::Left | Facing::Right)
+            );
+        }
+    }
+
+    #[test]
+    fn walk_state_still_for_egg_sleep_reduced_motion_and_effects() {
+        let mut game = Game::new("Mochi", 1, 1);
+        let egg = walk_state(&game, None, 4.2, 100, 10.0, false);
+        assert_eq!(egg.facing, Facing::Front);
+        assert!(!egg.walking);
+
+        game.stage = Stage::Child;
+        game.asleep = true;
+        let asleep = walk_state(&game, None, 4.2, 100, 10.0, false);
+        assert_eq!(asleep.facing, Facing::Front);
+        assert!(!asleep.walking);
+        assert!((asleep.progress - walk_path(4.2, 100, 10.0).progress).abs() < 1e-6);
+
+        game.asleep = false;
+        let calm = walk_state(&game, None, 4.2, 100, 10.0, true);
+        assert_eq!(calm.facing, Facing::Front);
+        assert!(!calm.walking);
+        assert!((calm.progress - 0.5).abs() < 1e-6);
+
+        let effect = Effect {
+            kind: EffectKind::Pet,
+            age: 0.4,
+            duration: 1.2,
+        };
+        let care = walk_state(&game, Some(effect), 4.2, 100, 10.0, false);
+        assert_eq!(care.facing, Facing::Front);
+        assert!(!care.walking);
+        assert!((care.progress - walk_path(4.2, 100, 10.0).progress).abs() < 1e-6);
     }
 }

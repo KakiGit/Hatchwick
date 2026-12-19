@@ -1,4 +1,5 @@
 mod art;
+mod debug;
 mod frame;
 mod journal;
 mod pixel;
@@ -467,6 +468,9 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineG
     if app.style_picker_open() {
         frame::draw_style_picker(canvas, app);
     }
+    if app.debug.is_open() {
+        debug::draw_debug_console(canvas, &app.debug, app.game());
+    }
 }
 
 fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
@@ -486,6 +490,7 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         scene_rows,
         game,
         app.anim_time,
+        app.wander_time,
         app.night,
         app.effect,
         Some(&bubble),
@@ -557,6 +562,16 @@ fn context_hint(game: &Game) -> &'static str {
     }
 }
 
+fn name_preview_game(app: &App) -> Game {
+    let mut game = Game::new("Preview", 1, 1);
+    game.stage = Stage::Child;
+    game.species = Species::Dewdrop;
+    game.age = 1_800.0;
+    game.palette = 0;
+    game.set_sprite_set(app.name_set);
+    game
+}
+
 fn draw_name_entry(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let compact = canvas.width() < 72 || canvas.height() < 20;
     if compact {
@@ -574,12 +589,14 @@ fn draw_name_entry_full(
 ) {
     let w = canvas.width();
     let height = canvas.height();
+    let preview = name_preview_game(app);
     scene::draw_scene(
         canvas,
         graphics,
         1,
         height - 2,
-        &app.game,
+        &preview,
+        app.anim_time,
         app.anim_time,
         0.0,
         None,
@@ -605,16 +622,16 @@ fn draw_name_entry_full(
         true,
     );
 
-    let box_width = (w - 12).clamp(48, 68);
+    let box_width = (w - 12).clamp(50, 70);
     let x = (w - box_width) / 2;
     let y = 2;
-    theme::draw_paper_shadow(canvas, x, y, box_width, 7);
+    theme::draw_paper_shadow(canvas, x, y, box_width, 10);
     draw_panel(
         canvas,
         x,
         y,
         box_width,
-        7,
+        10,
         theme::PAPER,
         theme::rgb(0xF0B7C8),
     );
@@ -653,16 +670,18 @@ fn draw_name_entry_compact(
         true,
     );
 
-    canvas.fill_rect(0, 1, w, 3, ' ', theme::INK, theme::PAPER);
+    canvas.fill_rect(0, 1, w, 5, ' ', theme::INK, theme::PAPER);
     draw_name_fields(canvas, app, 0, w, 1, true);
 
-    let scene_rows = height - 5;
+    let scene_rows = (height - 7).max(1);
+    let preview = name_preview_game(app);
     scene::draw_scene(
         canvas,
         graphics,
-        4,
+        6,
         scene_rows,
-        &app.game,
+        &preview,
+        app.anim_time,
         app.anim_time,
         0.0,
         None,
@@ -671,9 +690,9 @@ fn draw_name_entry_compact(
         reduced_motion(),
     );
     let hint = if app.has_game {
-        "Enter to begin   Esc to go back   Ctrl-C to quit"
+        "Tab ideas  ←/→ set  Enter begin  Esc back"
     } else {
-        "Type a name (12 max)  Enter to begin  Ctrl-C quit"
+        "Tab ideas  ←/→ set  Enter begin  Ctrl-C quit"
     };
     draw_footer_line(
         canvas,
@@ -690,9 +709,16 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
     } else {
         format!("Generation {} - your first egg.", app.name_generation)
     };
+    let default_name = app
+        .name_suggestions
+        .first()
+        .map(String::as_str)
+        .unwrap_or("Mochi");
     let title_y = if compact { y } else { y + 1 };
     let prompt_y = if compact { y + 1 } else { y + 2 };
     let input_y = if compact { y + 2 } else { y + 3 };
+    let set_y = if compact { y + 3 } else { y + 6 };
+    let ideas_y = y + 4;
     canvas.center_on(
         x,
         width,
@@ -702,11 +728,12 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
         theme::PAPER,
         false,
     );
+    let prompt = format!("Name your pet (Enter for {default_name}):");
     canvas.center_on(
         x,
         width,
         prompt_y,
-        "Name your pet (Enter for Mochi):",
+        &clipped(&prompt, width.max(1) as usize),
         theme::INK,
         theme::PAPER,
         true,
@@ -720,13 +747,62 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
         theme::PAPER,
         true,
     );
-    if !compact {
-        let hint = if app.has_game {
-            "Enter to begin   Esc to go back   Ctrl-C to quit"
+    let mut ideas = String::from("Ideas: ");
+    for (index, name) in app.name_suggestions.iter().enumerate() {
+        if index > 0 {
+            ideas.push_str(" · ");
+        }
+        if index == app.name_suggestion_index {
+            ideas.push('[');
+            ideas.push_str(name);
+            ideas.push(']');
         } else {
-            "Type a name up to 12 letters   Enter to begin   Ctrl-C to quit"
-        };
-        canvas.center_on(x, width, y + 5, hint, theme::INK_SOFT, theme::PAPER, false);
+            ideas.push_str(name);
+        }
+    }
+    ideas.push_str("  [Tab]");
+    canvas.center_on(
+        x,
+        width,
+        ideas_y,
+        &clipped(&ideas, width.max(1) as usize),
+        theme::INK_SOFT,
+        theme::PAPER,
+        false,
+    );
+    let set_line = if compact {
+        format!("Set: ‹ {} ›  ←/→", app.name_set.label())
+    } else {
+        format!("Sprite set: ‹ {} ›   ←/→ change", app.name_set.label())
+    };
+    canvas.center_on(
+        x,
+        width,
+        set_y,
+        &clipped(&set_line, width.max(1) as usize),
+        theme::ROSE_INK,
+        theme::PAPER,
+        true,
+    );
+    if !compact {
+        canvas.center_on(
+            x,
+            width,
+            y + 7,
+            app.name_set.blurb(),
+            theme::INK_SOFT,
+            theme::PAPER,
+            false,
+        );
+        canvas.center_on(
+            x,
+            width,
+            y + 8,
+            "Tab: name idea   ←/→: sprite set   Enter: begin   Ctrl-C: quit",
+            theme::INK_SOFT,
+            theme::PAPER,
+            false,
+        );
     }
 }
 
@@ -1213,6 +1289,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         height - 2,
         game,
         app.anim_time,
+        app.wander_time,
         1.0,
         app.effect,
         None,
@@ -1363,6 +1440,7 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         scene_rows,
         game,
         app.anim_time,
+        app.wander_time,
         1.0,
         app.effect,
         None,

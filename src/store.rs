@@ -9,7 +9,8 @@ use crate::game::journal::{
     Journal, JournalStats, Keepsake, Stamp, WISH_SLOTS, Wish, WishKind, find_badge,
 };
 use crate::game::{
-    CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, Stage,
+    CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, SpriteSet,
+    Stage,
 };
 use crate::rng::Rng;
 
@@ -192,6 +193,7 @@ fn encode(game: &Game, journal: &Journal, saved_at: u64) -> String {
     add(&mut body, "name", hex_encode(&game.name));
     add(&mut body, "stage", game.stage.token());
     add(&mut body, "species", game.species.token());
+    add(&mut body, "sprite_set", game.sprite_set.token());
     add(&mut body, "age", float(game.age));
     add(&mut body, "generation", game.generation);
     add(&mut body, "satiety", float(game.satiety));
@@ -405,6 +407,10 @@ fn build_saved(fields: &HashMap<&str, &str>, version: u32) -> Result<Saved, Stri
         rng: Rng::from_state(rng_state),
         hatch_seed,
         palette: 0,
+        sprite_set: fields
+            .get("sprite_set")
+            .and_then(|value| SpriteSet::from_token(value))
+            .unwrap_or(SpriteSet::Classic),
     };
     game.sanitize();
     let journal = if version >= 3 {

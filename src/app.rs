@@ -199,6 +199,9 @@ pub struct App {
     pub(crate) journal: Journal,
     pub(crate) journal_view: JournalView,
     pub(crate) frame_skin: SkinId,
+    /// Clean still capture mode used for README character portraits: hides
+    /// the speech bubble and keeps the pet centered and front-facing.
+    pub(crate) capture_mode: bool,
     style_picker: Option<StylePicker>,
     pub(crate) toasts: VecDeque<Toast>,
     pub(crate) toast_age: f64,
@@ -239,6 +242,7 @@ impl App {
             journal: Journal::new(),
             journal_view: JournalView::default(),
             frame_skin: prefs.frame_skin,
+            capture_mode: false,
             style_picker: None,
             toasts: VecDeque::new(),
             toast_age: 0.0,

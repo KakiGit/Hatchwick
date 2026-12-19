@@ -299,16 +299,12 @@ fn draw_status_ribbon(canvas: &mut Canvas, app: &App, compact: bool) {
     }
 }
 
-/// A cozy message tag on compact screens when there is no progress toast.
+/// A compact fallback tag when the scene has no sky room for the bubble.
 fn draw_message_ribbon(canvas: &mut Canvas, y: i32, message: &str) {
     let w = canvas.width();
-    draw_message_ribbon_in(canvas, 0, w, y, message);
-}
-
-fn draw_message_ribbon_in(canvas: &mut Canvas, left: i32, width: i32, y: i32, message: &str) {
-    let text = clipped(message, (width - 10).max(1) as usize);
-    let tag_w = (text.chars().count() as i32 + 6).min(width - 4).max(8);
-    let x = left + (width - tag_w) / 2;
+    let text = clipped(message, (w - 10).max(1) as usize);
+    let tag_w = (text.chars().count() as i32 + 6).min(w - 4).max(8);
+    let x = (w - tag_w) / 2;
     canvas.fill_rect(x, y, tag_w, 1, ' ', theme::INK, theme::PAPER);
     canvas.paint(x, y, '▐', theme::ROSE, theme::PAPER, false);
     canvas.paint(x + tag_w - 1, y, '▌', theme::ROSE, theme::PAPER, false);
@@ -482,7 +478,12 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         (height - 3, height - 2, Some(height - 1))
     };
     let game = app.game();
-    let bubble = scene::default_bubble(game);
+    let fresh = app.recent_message().map(str::to_owned);
+    let bubble = if app.capture_mode || (compact && fresh.is_some()) {
+        None
+    } else {
+        Some(fresh.unwrap_or_else(|| scene::default_bubble(game)))
+    };
     scene::draw_scene(
         canvas,
         graphics,
@@ -493,12 +494,13 @@ fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
         app.wander_time,
         app.night,
         app.effect,
-        Some(&bubble),
+        bubble.as_deref(),
         color,
-        reduced_motion(),
+        reduced_motion() || app.capture_mode,
     );
     draw_status_ribbon(canvas, app, compact);
     if compact
+        && !app.capture_mode
         && app.toasts.is_empty()
         && let Some(message) = app.recent_message()
     {

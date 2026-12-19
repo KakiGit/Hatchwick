@@ -1,8 +1,10 @@
 use std::f64::consts::{PI, TAU};
 
+use crossterm::style::Color as C;
+
 use crate::app::{Effect, EffectKind};
 use crate::assets::AssetId;
-use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, Stage};
+use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, SpriteSet, Stage};
 use termforge::EngineGraphics;
 
 use super::pixel::{PixelCanvas, Rgb, hash2};
@@ -22,6 +24,7 @@ const SICK_TINT: Rgb = Rgb::hex(0xB7D8B2);
 const PAPER: Rgb = Rgb::hex(0xFFF8EB);
 const INK: Rgb = Rgb::hex(0x4A3B5C);
 const BUBBLE_EDGE: Rgb = Rgb::hex(0xFF8FB3);
+const BUBBLE_SHADOW: Rgb = Rgb::hex(0x2D2452);
 
 const HATCH_CRACK_AGE: f64 = 44.0;
 
@@ -176,6 +179,7 @@ pub(crate) fn draw_scene(
         night,
         effect,
         bubble,
+        BUBBLE_EDGE.color(),
         color,
         reduce_motion,
     );
@@ -197,6 +201,7 @@ pub(crate) fn draw_scene_in(
     night: f64,
     effect: Option<Effect>,
     bubble: Option<&str>,
+    bubble_edge: C,
     color: bool,
     reduce_motion: bool,
 ) {
@@ -338,7 +343,16 @@ pub(crate) fn draw_scene_in(
         };
         // Only float a bubble when there is a little clear sky above the pet.
         if anchor.base_top.max(0) / 2 >= 3 {
-            draw_bubble_at(canvas, area_x, area_y, cell_w, anchor, text, hscale);
+            draw_bubble_at(
+                canvas,
+                area_x,
+                area_y,
+                cell_w,
+                anchor,
+                text,
+                hscale,
+                bubble_edge,
+            );
         }
     }
 }
@@ -1402,6 +1416,19 @@ fn wrap_text(text: &str, width: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
+fn backdrop_shade(canvas: &Canvas, x: i32, y: i32) -> Option<C> {
+    let C::Rgb { r, g, b } = canvas.get(x, y)?.bg else {
+        return None;
+    };
+    let shade = |value: u8| (f64::from(value) * 0.78).round() as u8;
+    Some(C::Rgb {
+        r: shade(r),
+        g: shade(g),
+        b: shade(b),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_bubble_at(
     canvas: &mut Canvas,
     offset_x: i32,
@@ -1410,8 +1437,9 @@ fn draw_bubble_at(
     pet: Metrics,
     text: &str,
     hscale: i32,
+    edge: C,
 ) {
-    let max_inner = (width - 8).clamp(16, 42) as usize;
+    let max_inner = (width - 10).clamp(16, 42) as usize;
     let lines = wrap_text(text, max_inner, 2);
     if lines.is_empty() {
         return;
@@ -1422,7 +1450,7 @@ fn draw_bubble_at(
         .max()
         .unwrap_or(1)
         .max(1) as i32;
-    let bubble_w = inner_w + 4;
+    let bubble_w = inner_w + 6;
     let bubble_h = lines.len() as i32 + 2;
     let pet_top_rel = (pet.base_top.max(0)) / 2;
     let top_rel = (pet_top_rel - lines.len() as i32 - 3).max(1);
@@ -1431,12 +1459,30 @@ fn draw_bubble_at(
     let pet_col = pet.center_x / hscale.max(1);
     let local_x = (pet_col - bubble_w / 2).clamp(1, (width - bubble_w - 1).max(1));
     let x = offset_x + local_x;
-    let tail_x = offset_x + pet_col.clamp(local_x + 1, (local_x + bubble_w - 2).max(local_x + 1));
+    let tail_x = offset_x + pet_col.clamp(local_x + 2, (local_x + bubble_w - 3).max(local_x + 2));
     let y = scene_top + top_rel;
 
     let paper = PAPER.color();
     let ink = INK.color();
-    let edge = BUBBLE_EDGE.color();
+    let shadow = BUBBLE_SHADOW.color();
+
+    // A soft drop shadow tinted from whatever sky or meadow sits behind the
+    // note makes the bubble feel lifted out of the scene instead of pasted on.
+    let shadow_x = x + bubble_w;
+    for row in y + 1..=y + bubble_h {
+        if let Some(bg) = backdrop_shade(canvas, shadow_x, row) {
+            canvas.paint(shadow_x, row, '▌', shadow, bg, false);
+        }
+    }
+    for col in x + 2..x + bubble_w {
+        if col == tail_x {
+            continue;
+        }
+        if let Some(bg) = backdrop_shade(canvas, col, y + bubble_h) {
+            canvas.paint(col, y + bubble_h, '▀', shadow, bg, false);
+        }
+    }
+
     canvas.fill_rect(x, y, bubble_w, bubble_h, ' ', ink, paper);
     let right = x + bubble_w - 1;
     let bottom = y + bubble_h - 1;
@@ -1453,10 +1499,96 @@ fn draw_bubble_at(
         canvas.paint(right, row, '│', edge, paper, false);
     }
     for (index, line) in lines.iter().enumerate() {
-        let text_x = x + 2 + (inner_w - line.chars().count() as i32) / 2;
-        canvas.text_on(text_x, y + 1 + index as i32, line, ink, paper, false);
+        let text_x = x + 3 + (inner_w - line.chars().count() as i32) / 2;
+        canvas.text_on(text_x, y + 1 + index as i32, line, ink, paper, true);
     }
-    canvas.put(tail_x, scene_top + tail_rel, '▼', edge);
+    let tail_y = scene_top + tail_rel;
+    if let Some(bg) = canvas.get(tail_x, tail_y).map(|cell| cell.bg) {
+        canvas.paint(tail_x, tail_y, '▼', edge, bg, true);
+    }
+}
+
+/// One family's voice for each everyday bubble situation.
+struct BubbleVoice {
+    sick: &'static str,
+    hungry: &'static str,
+    sleepy: &'static str,
+    dirty: &'static str,
+    lonely: &'static str,
+    shy: &'static str,
+    happy: &'static str,
+    tired: &'static str,
+    idle: &'static str,
+}
+
+const CLASSIC_VOICE: BubbleVoice = BubbleVoice {
+    sick: "I don't feel so well...",
+    hungry: "My tummy is rumbling...",
+    sleepy: "So sleepy...",
+    dirty: "I could use a bubble bath!",
+    lonely: "Will you play with me?",
+    shy: "Hi! I'm glad you're here!",
+    happy: "Today is a lovely day!",
+    tired: "Maybe a little nap soon...",
+    idle: "What shall we do next?",
+};
+
+const FLOATY_VOICE: BubbleVoice = BubbleVoice {
+    sick: "My wisp feels a little dim...",
+    hungry: "A tiny dream snack would be lovely...",
+    sleepy: "My wisp is getting sleepy...",
+    dirty: "A soft cloud bath sounds nice...",
+    lonely: "Will you drift beside me for a while?",
+    shy: "Hello, new friend... I'm glad you're here.",
+    happy: "The clouds are extra soft today...",
+    tired: "Maybe I'll float a little lower...",
+    idle: "I wonder where the wisp is going...",
+};
+
+const EMBER_VOICE: BubbleVoice = BubbleVoice {
+    sick: "My flame is burning low...",
+    hungry: "My fire needs a little snack...",
+    sleepy: "Just resting my paws by the hearth...",
+    dirty: "A warm bubbly bath would feel nice...",
+    lonely: "Stay close and play with me?",
+    shy: "Stay close, okay? I'm glad you're here.",
+    happy: "Home feels warm when you're here.",
+    tired: "Just resting my paws for a moment...",
+    idle: "I'll keep the hearth glowing for us.",
+};
+
+const TIDE_VOICE: BubbleVoice = BubbleVoice {
+    sick: "The tide inside me feels rough...",
+    hungry: "My tummy sounds like the tide!",
+    sleepy: "The waves are making me drowsy...",
+    dirty: "Time for a splashy bubble bath!",
+    lonely: "Play with me? I'll do a little dance!",
+    shy: "Hi! I washed up right beside you!",
+    happy: "Let's make a splash today!",
+    tired: "Five more minutes, then a little nap...",
+    idle: "I found a shiny thing! Want to see?",
+};
+
+const SPROUT_VOICE: BubbleVoice = BubbleVoice {
+    sick: "My leaves are feeling a bit droopy...",
+    hungry: "A little sunshine and a snack, please.",
+    sleepy: "Even gardens need a little rest...",
+    dirty: "A fresh sprinkle would be lovely.",
+    lonely: "Will you grow and play with me?",
+    shy: "I'm glad to grow beside you.",
+    happy: "Everything is blooming nicely today.",
+    tired: "I'll just settle my roots for a bit...",
+    idle: "Let's grow something lovely together.",
+};
+
+fn bubble_voice(set: SpriteSet) -> &'static BubbleVoice {
+    match set {
+        SpriteSet::Classic => &CLASSIC_VOICE,
+        SpriteSet::Floaty => &FLOATY_VOICE,
+        SpriteSet::Ember => &EMBER_VOICE,
+        SpriteSet::Tide => &TIDE_VOICE,
+        SpriteSet::Sprout => &SPROUT_VOICE,
+    }
 }
 
 /// Default friendly line for the bubble when no event has been logged yet.
@@ -1470,28 +1602,29 @@ pub(crate) fn default_bubble(game: &Game) -> String {
     if game.asleep {
         return "Zzz... sweet dreams...".to_string();
     }
+    let voice = bubble_voice(game.sprite_set());
     if game.sick {
-        return "I don't feel so well...".to_string();
+        return voice.sick.to_string();
     }
     if game.satiety < 20.0 {
-        return "My tummy is rumbling...".to_string();
+        return voice.hungry.to_string();
     }
     if game.energy < 20.0 {
-        return "So sleepy...".to_string();
+        return voice.sleepy.to_string();
     }
     if game.hygiene < 20.0 {
-        return "I could use a bubble bath!".to_string();
+        return voice.dirty.to_string();
     }
     if game.happiness < 25.0 {
-        return "Will you play with me?".to_string();
+        return voice.lonely.to_string();
     }
     if game.bond < 20.0 {
-        return "Hi! I'm glad you're here!".to_string();
+        return voice.shy.to_string();
     }
     match game.mood() {
-        "Happy" => "Today is a lovely day!".to_string(),
-        "Tired" => "Maybe a little nap soon...".to_string(),
-        _ => "What shall we do next?".to_string(),
+        "Happy" => voice.happy.to_string(),
+        "Tired" => voice.tired.to_string(),
+        _ => voice.idle.to_string(),
     }
 }
 
@@ -1712,6 +1845,34 @@ mod tests {
         game.satiety = 80.0;
         game.asleep = true;
         assert!(default_bubble(&game).contains("Zzz"));
+    }
+
+    #[test]
+    fn default_bubble_speaks_in_each_family_voice() {
+        let mut game = Game::new("Mochi", 1, 1);
+        game.stage = Stage::Child;
+        game.satiety = 80.0;
+        game.happiness = 85.0;
+        game.energy = 80.0;
+        game.hygiene = 80.0;
+        game.bond = 80.0;
+        let mut lines = std::collections::HashSet::new();
+        for set in SpriteSet::ALL {
+            game.set_sprite_set(set);
+            let line = default_bubble(&game);
+            assert!(
+                lines.insert(line.clone()),
+                "duplicate line for {set:?}: {line}"
+            );
+        }
+        game.set_sprite_set(SpriteSet::Ember);
+        assert!(default_bubble(&game).contains("warm"));
+        game.set_sprite_set(SpriteSet::Floaty);
+        assert!(default_bubble(&game).contains("clouds"));
+        game.set_sprite_set(SpriteSet::Sprout);
+        assert!(default_bubble(&game).contains("blooming"));
+        game.set_sprite_set(SpriteSet::Tide);
+        assert!(default_bubble(&game).contains("splash"));
     }
     #[test]
     fn walk_path_paces_between_edges_with_front_pauses() {

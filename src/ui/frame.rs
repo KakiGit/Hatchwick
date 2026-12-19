@@ -190,7 +190,11 @@ pub(crate) fn draw_main_frame(
     );
     draw_bezel(canvas, skin, layout);
     let game = app.game();
-    let bubble = scene::default_bubble(game);
+    let bubble = (!app.capture_mode).then(|| {
+        app.recent_message()
+            .map(str::to_owned)
+            .unwrap_or_else(|| scene::default_bubble(game))
+    });
     scene::draw_scene_in(
         canvas,
         graphics,
@@ -203,17 +207,16 @@ pub(crate) fn draw_main_frame(
         app.wander_time,
         app.night,
         app.effect,
-        Some(&bubble),
+        bubble.as_deref(),
+        skin.art_primary,
         color,
-        super::reduced_motion(),
+        super::reduced_motion() || app.capture_mode,
     );
     draw_deck(canvas, skin, layout);
     draw_footer(canvas, skin, layout);
     let overlay_y = layout.screen.y + 1;
     if let Some(toast) = app.toasts.front() {
         super::draw_toast_in(canvas, layout.screen.x, layout.screen.w, overlay_y, toast);
-    } else if let Some(message) = app.recent_message() {
-        super::draw_message_ribbon_in(canvas, layout.screen.x, layout.screen.w, overlay_y, message);
     }
 }
 
@@ -396,7 +399,12 @@ fn draw_header(canvas: &mut Canvas, app: &App, skin: &FrameSkin, layout: &MainLa
         canvas.paint(x + 1, y, '!', skin.alert, bg, true);
     }
 
-    let title = format!("{} · {}", game.name, super::header_stage(game));
+    let stage_label = if app.capture_mode {
+        game.sprite_set().label().to_string()
+    } else {
+        super::header_stage(game).to_string()
+    };
+    let title = format!("{} · {stage_label}", game.name);
     let room = (center_x - 3 - 2).max(4) as usize;
     canvas.text_on(2, y, "✦", skin.button_edge, bg, true);
     canvas.text_on(4, y, &clipped(&title, room), skin.ink, bg, true);

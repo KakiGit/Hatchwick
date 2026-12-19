@@ -1000,6 +1000,20 @@ fn pet_walks_sideways_and_bubble_follows_it() {
 }
 
 #[test]
+fn fresh_action_message_takes_over_the_single_chat_bubble() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.frame_skin = SkinId::Meadow;
+    let before = screen_text(&render(&app, 100, 24));
+    assert!(before.contains("Hi! I'm glad you're here!"));
+    press(&mut app, KeyCode::Char('1'), 100);
+    let message = app.messages().back().cloned().expect("action message");
+    let after = screen_text(&render(&app, 100, 24));
+    assert!(after.contains(&message));
+    assert!(!after.contains("Hi! I'm glad you're here!"));
+}
+
+#[test]
 fn wander_clock_advances_only_while_the_pet_can_stroll() {
     let (_dir, store) = temp_store();
     let mut app = loaded_app(&store, &child_game(), 100);

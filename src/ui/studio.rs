@@ -1,7 +1,7 @@
 //! Interactive 3D companion studio rendered through the shell game engine.
 
-use crate::engine::{EngineGraphics, Mesh, Rgb as EngineRgb, Vec3};
 use crate::game::{Game, Species, Stage};
+use termforge::{EngineGraphics, Mesh, Rgb as EngineRgb, Vec3};
 
 use super::pixel::Rgb as PixelRgb;
 use super::sprites::{Palette, sprite_for};
@@ -28,7 +28,7 @@ pub(crate) fn draw_studio(
 
     graphics.render_3d(width, view_height, &mesh, &app.studio.camera, background);
     let backend_label = graphics.backend().short_label();
-    graphics.blit(canvas, 0, 1);
+    graphics.blit_scene_image(canvas, 0, 1);
 
     draw_header(canvas, app, width, &backend_label);
     draw_hint(canvas, width, height);
@@ -36,7 +36,7 @@ pub(crate) fn draw_studio(
 
 fn draw_header(canvas: &mut Canvas, app: &crate::app::App, width: i32, backend: &str) {
     canvas.fill_rect(0, 0, width, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ HATCHWICK · 3D STUDIO", BAR_GOLD, BAR_BG, true);
+    canvas.text_on(1, 0, "✦ TERMAGOTCHI · 3D STUDIO", BAR_GOLD, BAR_BG, true);
     let badge = if width >= 84 {
         format!("{} · {}", app.game.name, backend)
     } else {

@@ -3,16 +3,16 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use hatchwick::app::App;
-use hatchwick::clock::{seed_from_clock, unix_now};
-use hatchwick::engine::Engine;
-use hatchwick::store::Store;
+use termagotchi::app::App;
+use termagotchi::clock::{seed_from_clock, unix_now};
+use termagotchi::store::Store;
+use termforge::Engine;
 
 const USAGE: &str = "\
-HATCHWICK - a cozy pixel companion that lives in your terminal
+TERMAGOTCHI - a cozy pixel companion that lives in your terminal
 
 USAGE:
-    hatchwick [--save <PATH>]
+    termagotchi [--save <PATH>]
 
 OPTIONS:
     --save <PATH>    Use a specific save file
@@ -20,14 +20,15 @@ OPTIONS:
     -V, --version    Show the version
 
 ENVIRONMENT:
-    HATCHWICK_SAVE          Save file path when --save is not given
-    XDG_DATA_HOME           Base for the default save location
-    NO_COLOR                  Disable colors
-    HATCHWICK_GPU=0           Force the CPU renderer (default: auto GPU)
-    HATCHWICK_RESOLUTION=half Use classic half-block cells (default: HD 2×2)
-    HATCHWICK_DEBUG=1         Start with the F3 engine debug overlay visible
-    HATCHWICK_LOG=1|<PATH>    Write engine diagnostics (startup, backend, exit stats)
-    HATCHWICK_REDUCED_MOTION  Calm the ambient animations
+    TERMAGOTCHI_SAVE           Save file path when --save is not given
+    XDG_DATA_HOME              Base for the default save location
+    NO_COLOR                   Disable colors
+    TERMFORGE_GPU=0            Force the CPU renderer (default: auto GPU)
+    TERMFORGE_RESOLUTION=half  Use classic half-block cells (default: HD 2×2)
+    TERMFORGE_GRAPHICS=cell    Disable Kitty graphics (auto in Ghostty/Kitty/WezTerm)
+    TERMFORGE_DEBUG=1          Start with the F3 engine debug overlay visible
+    TERMFORGE_LOG=1|<PATH>     Write engine diagnostics (startup, backend, exit stats)
+    TERMAGOTCHI_REDUCED_MOTION Calm the ambient animations
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +42,7 @@ fn main() -> ExitCode {
     let command = match parse_args(env::args().skip(1)) {
         Ok(command) => command,
         Err(error) => {
-            eprintln!("hatchwick: {error}\n\n{USAGE}");
+            eprintln!("termagotchi: {error}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -60,7 +61,7 @@ fn main() -> ExitCode {
             match run(store) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("hatchwick: {error}");
+                    eprintln!("termagotchi: {error}");
                     ExitCode::FAILURE
                 }
             }
@@ -103,7 +104,7 @@ fn run(store: Store) -> Result<(), Box<dyn Error>> {
     result?;
 
     if let Some(warning) = app.exit_warning() {
-        eprintln!("hatchwick: {warning}");
+        eprintln!("termagotchi: {warning}");
     }
     Ok(())
 }

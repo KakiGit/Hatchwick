@@ -90,7 +90,7 @@ pub(crate) fn sprite_for(game: &Game) -> PetSprite {
         },
     };
     let mut sprite = new_sprite(art, palette);
-    apply_character_look(&mut sprite.palette, game.character.palette);
+    apply_character_look(&mut sprite.palette, game.palette());
     sprite
 }
 

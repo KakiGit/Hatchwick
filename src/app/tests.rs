@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
-use crate::engine::Camera;
 use crate::game::{DeathCause, Species, Stage};
 use crate::store::{LoadOutcome, Saved, Store};
+use termforge::Camera;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -22,7 +22,7 @@ impl Drop for TempDir {
 
 fn temp_store() -> (TempDir, Store) {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("hatchwick-app-test-{}-{id}", std::process::id()));
+    let dir = env::temp_dir().join(format!("termagotchi-app-test-{}-{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let store = Store::new(dir.join("save.txt"));
@@ -396,118 +396,6 @@ fn quitting_from_the_first_name_screen_never_writes_a_placeholder() {
     assert!(app.should_quit);
     assert!(matches!(store.load(), LoadOutcome::Missing));
 }
-
-#[test]
-fn battle_requires_confirmation_and_can_be_fled() {
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-
-    press(&mut app, KeyCode::Char('b'), 100);
-    assert_eq!(app.mode(), Mode::ConfirmBattle);
-    press(&mut app, KeyCode::Char('n'), 100);
-    assert_eq!(app.mode(), Mode::Active);
-
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    assert_eq!(app.mode(), Mode::Battle);
-    assert!(app.battle().is_some());
-
-    app.tick(0.2, 100);
-    assert!(app.mode() == Mode::Battle);
-    press(&mut app, KeyCode::Esc, 100);
-    assert_eq!(app.mode(), Mode::Active);
-    assert!(app.battle().is_none());
-    assert!(app.messages().iter().any(|m| m.contains("fled the Delve")));
-}
-
-#[test]
-fn battle_victory_awards_generated_loot_and_saves() {
-    use crate::game::battle::BATTLE_DURATION;
-
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let before_items = app.game().depot().item_count();
-    {
-        let battle = app.battle.as_mut().expect("battle");
-        battle.enemies.clear();
-        battle.time = BATTLE_DURATION - 0.05;
-    }
-    app.tick(0.1, 100);
-    assert_eq!(app.mode(), Mode::Battle);
-    assert!(app.battle.as_ref().expect("battle").finished());
-    assert_eq!(app.game().depot().item_count(), before_items + 2);
-    assert_eq!(app.battle_loot.len(), 2);
-    assert!(
-        app.battle_loot.iter().all(|item| !item.name.is_empty()),
-        "generated loot should have names and appearances"
-    );
-    let saved = load(&store);
-    assert_eq!(&saved.game, app.game());
-    press(&mut app, KeyCode::Enter, 100);
-    assert_eq!(app.mode(), Mode::Active);
-    assert!(app.battle().is_none());
-}
-
-#[test]
-fn depot_swap_moves_items_and_changes_adjacency_bonus() {
-    use crate::game::items::{
-        Depot, Item, ItemKind as GearKind, Rarity, StatKind, Synergy, SynergyTarget,
-    };
-
-    let (_dir, store) = temp_store();
-    let mut game = child_game();
-    game.depot = Depot::empty();
-    let weapon = Item::from_parts(8, GearKind::Weapon, Rarity::Common);
-    let mut booster = Item::from_parts(7, GearKind::Decor, Rarity::Common);
-    booster.synergy = Synergy {
-        stat: StatKind::Attack,
-        amount: 4,
-        target: SynergyTarget::Weapons,
-    };
-    let base_attack = weapon.stats.attack;
-    game.depot.slots[5] = Some(weapon);
-    game.depot.slots[6] = Some(booster);
-    assert_eq!(
-        game.battle_stats().attack,
-        game.character.stats.attack + base_attack + 4
-    );
-    store.save(&game, 100).expect("save");
-
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('d'), 100);
-    assert_eq!(app.mode(), Mode::Depot);
-    assert_eq!(app.depot_cursor, 5);
-    press(&mut app, KeyCode::Right, 100);
-    assert_eq!(app.depot_cursor, 6);
-    press(&mut app, KeyCode::Enter, 100);
-    assert_eq!(app.depot_held, Some(6));
-    // Move the booster to a far corner: the weapon loses the aura.
-    press(&mut app, KeyCode::Down, 100);
-    press(&mut app, KeyCode::Down, 100);
-    press(&mut app, KeyCode::Left, 100);
-    assert_eq!(app.depot_cursor, 9);
-    press(&mut app, KeyCode::Enter, 100);
-    assert_eq!(app.depot_held, None);
-    assert!(app.game().depot().get(9).is_some());
-    assert!(app.game().depot().get(6).is_none());
-    assert_eq!(
-        app.game().battle_stats().attack,
-        game.character.stats.attack + base_attack
-    );
-    assert_eq!(&load(&store).game, app.game());
-
-    // Discard removes the selected item and persists.
-    press(&mut app, KeyCode::Char('x'), 100);
-    assert!(app.game().depot().get(9).is_none());
-    assert_eq!(&load(&store).game, app.game());
-    press(&mut app, KeyCode::Esc, 100);
-    assert_eq!(app.mode(), Mode::Active);
-}
-
 #[test]
 fn holding_a_direction_moves_the_mini_basket_until_release() {
     use crossterm::event::{KeyEventKind, KeyEventState};
@@ -540,38 +428,6 @@ fn holding_a_direction_moves_the_mini_basket_until_release() {
     }
     assert_eq!(app.mini().expect("mini").player, moved);
 }
-
-#[test]
-fn battle_responds_to_held_movement_keys() {
-    use crossterm::event::{KeyEventKind, KeyEventState};
-
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let start_x = app.battle().expect("battle").player_x;
-    app.handle_key(key(KeyCode::Char('d')), 100);
-    for _ in 0..6 {
-        app.tick(0.05, 100);
-    }
-    let moved_x = app.battle().expect("battle").player_x;
-    assert!(moved_x > start_x, "holding D should move the player");
-    app.handle_key(
-        KeyEvent {
-            code: KeyCode::Char('d'),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Release,
-            state: KeyEventState::NONE,
-        },
-        100,
-    );
-    for _ in 0..6 {
-        app.tick(0.05, 100);
-    }
-    assert!((app.battle().expect("battle").player_x - moved_x).abs() < 0.001);
-}
-
 #[test]
 fn legacy_terminals_can_tap_the_mini_basket_once() {
     let (_dir, store) = temp_store();
@@ -596,140 +452,6 @@ fn legacy_terminals_can_tap_the_mini_basket_once() {
     }
     assert!(app.mini().expect("mini").player < start - 1);
 }
-
-#[test]
-fn battle_direction_changes_immediately_on_legacy_terminals() {
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    app.set_reliable_release(false);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let start_x = app.battle().expect("battle").player_x;
-
-    app.handle_key(key(KeyCode::Char('d')), 100);
-    for _ in 0..10 {
-        app.tick(0.05, 100);
-    }
-    let right_x = app.battle().expect("battle").player_x;
-    assert!(
-        right_x - start_x > 4.0,
-        "fresh press should move continuously"
-    );
-
-    // No release event: pressing the opposite direction must take over at once.
-    app.handle_key(key(KeyCode::Char('a')), 100);
-    for _ in 0..4 {
-        app.tick(0.05, 100);
-    }
-    let left_x = app.battle().expect("battle").player_x;
-    assert!(
-        left_x < right_x - 1.0,
-        "new direction should win immediately"
-    );
-}
-
-#[test]
-fn depot_e_key_wears_and_removes_gear_and_saves() {
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('d'), 100);
-    assert_eq!(app.mode(), Mode::Depot);
-    let cursor = app.depot_cursor;
-    assert!(app.game().depot().worn_slot_of(cursor).is_some());
-    press(&mut app, KeyCode::Char('e'), 100);
-    assert!(app.game().depot().worn_slot_of(cursor).is_none());
-    assert!(app.depot_message.contains("Took off"));
-    assert_eq!(&load(&store).game, app.game());
-    press(&mut app, KeyCode::Char('e'), 100);
-    assert!(app.game().depot().worn_slot_of(cursor).is_some());
-    assert!(app.depot_message.contains("Wore"));
-    assert_eq!(&load(&store).game, app.game());
-}
-
-#[test]
-fn battle_with_release_events_supports_diagonal_movement() {
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    app.set_reliable_release(true);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let (start_x, start_y) = {
-        let b = app.battle().expect("battle");
-        (b.player_x, b.player_y)
-    };
-    app.handle_key(key(KeyCode::Char('d')), 100);
-    app.handle_key(key(KeyCode::Char('w')), 100);
-    for _ in 0..5 {
-        app.tick(0.05, 100);
-    }
-    let b = app.battle().expect("battle");
-    assert!(b.player_x > start_x, "right component missing");
-    assert!(b.player_y < start_y, "up component missing");
-}
-
-#[test]
-fn legacy_terminals_replace_direction_without_ghost_orthogonal_hold() {
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    app.set_reliable_release(false);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let (start_x, start_y) = {
-        let b = app.battle().expect("battle");
-        (b.player_x, b.player_y)
-    };
-    app.handle_key(key(KeyCode::Char('d')), 100);
-    app.handle_key(key(KeyCode::Char('w')), 100);
-    for _ in 0..5 {
-        app.tick(0.05, 100);
-    }
-    let b = app.battle().expect("battle");
-    assert!(
-        (b.player_x - start_x).abs() < 1e-6,
-        "stale right hold ghosted after switching to up"
-    );
-    assert!(b.player_y < start_y);
-    let after_up_y = b.player_y;
-    app.handle_key(key(KeyCode::Char('d')), 100);
-    for _ in 0..5 {
-        app.tick(0.05, 100);
-    }
-    let b = app.battle().expect("battle");
-    assert!(
-        b.player_x > start_x,
-        "new right direction should move at full speed"
-    );
-    assert!(
-        (b.player_y - after_up_y).abs() < 1e-6,
-        "stale up hold ghosted after switching to right"
-    );
-}
-
-#[test]
-fn battle_result_age_advances_for_loot_animation() {
-    use crate::game::battle::BATTLE_DURATION;
-
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    {
-        let battle = app.battle.as_mut().expect("battle");
-        battle.enemies.clear();
-        battle.time = BATTLE_DURATION - 0.05;
-    }
-    app.tick(0.1, 100);
-    let first = app.battle_result_age;
-    assert!(first > 0.0);
-    app.tick(0.2, 100);
-    assert!(app.battle_result_age > first);
-}
-
 fn mouse(kind: crossterm::event::MouseEventKind, column: u16, row: u16) -> MouseEvent {
     MouseEvent {
         kind,
@@ -823,85 +545,4 @@ fn clicking_hearth_action_bars_applies_care_actions() {
         100,
     );
     assert!(app.game().bond > before_bond);
-}
-
-#[test]
-fn clicking_in_the_delve_sets_a_world_move_target() {
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let (start_x, start_y) = {
-        let battle = app.battle().expect("battle");
-        (battle.player_x, battle.player_y)
-    };
-    app.handle_mouse(
-        mouse(
-            crossterm::event::MouseEventKind::Down(MouseButton::Left),
-            60,
-            10,
-        ),
-        80,
-        24,
-        100,
-    );
-    let (tx, ty) = app.battle().expect("battle").move_target.expect("target");
-    // cam_x = player_x - 40, cam_y = player_y - 22; cell (60, 9 rows below HUD)
-    let expected_x = start_x - 40.0 + 60.5;
-    let expected_y = start_y - 22.0 + 9.0 * 2.0 + 1.0;
-    assert!((tx - expected_x).abs() < 1e-6);
-    assert!((ty - expected_y).abs() < 1e-6);
-
-    for _ in 0..20 {
-        app.tick(0.05, 100);
-    }
-    let battle = app.battle().expect("battle");
-    assert!(battle.player_x > start_x + 1.0);
-    // Keyboard input overrides click-to-move.
-    app.handle_key(key(KeyCode::Char('a')), 100);
-    app.tick(0.05, 100);
-    assert!(app.battle().expect("battle").move_target.is_none());
-}
-
-#[test]
-fn battle_keeps_orthogonal_holds_independent() {
-    use crossterm::event::{KeyEventKind, KeyEventState};
-
-    let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
-    let mut app = App::new(store.clone(), 100, 1);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    let release = |code| KeyEvent {
-        code,
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Release,
-        state: KeyEventState::NONE,
-    };
-
-    app.handle_key(key(KeyCode::Char('d')), 100);
-    app.tick(0.05, 100);
-    let x1 = app.battle().expect("battle").player_x;
-    let y1 = app.battle().expect("battle").player_y;
-
-    app.handle_key(key(KeyCode::Char('w')), 100);
-    app.tick(0.05, 100);
-    let x2 = app.battle().expect("battle").player_x;
-    let y2 = app.battle().expect("battle").player_y;
-    assert!(x2 > x1, "D should keep moving while W is also held");
-    assert!(y2 < y1, "W should move while D is held");
-
-    app.handle_key(release(KeyCode::Char('d')), 100);
-    app.tick(0.05, 100);
-    let x3 = app.battle().expect("battle").player_x;
-    let y3 = app.battle().expect("battle").player_y;
-    assert!((x3 - x2).abs() < 1e-6, "releasing D should stop X");
-    assert!(y3 < y2, "releasing D should keep W moving");
-
-    app.handle_key(release(KeyCode::Char('w')), 100);
-    app.tick(0.05, 100);
-    let battle = app.battle().expect("battle");
-    assert!((battle.player_x - x3).abs() < 1e-6);
-    assert!((battle.player_y - y3).abs() < 1e-6);
 }

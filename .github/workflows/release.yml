@@ -19,12 +19,19 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
+          path: app
           fetch-depth: 0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: KakiGit/termforge
+          path: termforge
 
       - name: Resolve release tag
         id: tag
+        working-directory: app
         env:
           TAG_INPUT: ${{ inputs.tag }}
         run: |
@@ -48,8 +55,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
 
       - name: Verify tag matches Cargo.toml version
+        working-directory: app
         env:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
@@ -57,6 +67,7 @@ jobs:
           test "${RELEASE_TAG}" = "v${version}"
 
       - name: Test
+        working-directory: app
         run: cargo test --locked
 
   build:
@@ -77,9 +88,15 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
+          path: app
           ref: refs/tags/${{ needs.verify.outputs.tag }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: KakiGit/termforge
+          path: termforge
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -87,9 +104,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: app
           key: ${{ matrix.target }}
 
       - name: Build
+        working-directory: app
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package (Unix)
@@ -98,9 +117,9 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          name="hatchwick-${RELEASE_TAG}-${{ matrix.target }}"
+          name="termagotchi-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
-          cp "target/${{ matrix.target }}/release/hatchwick" README.md LICENSE "dist/${name}/"
+          cp "app/target/${{ matrix.target }}/release/termagotchi" app/README.md app/LICENSE "dist/${name}/"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
 
       - name: Package (Windows)
@@ -109,12 +128,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          name="hatchwick-${RELEASE_TAG}-${{ matrix.target }}"
+          name="termagotchi-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
-          cp "target/${{ matrix.target }}/release/hatchwick.exe" README.md LICENSE "dist/${name}/"
+          cp "app/target/${{ matrix.target }}/release/termagotchi.exe" app/README.md app/LICENSE "dist/${name}/"
           (cd dist && 7z a "${name}.zip" "${name}")
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: dist/*
@@ -124,7 +143,7 @@ jobs:
     needs: [verify, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
@@ -133,7 +152,7 @@ jobs:
         working-directory: dist
         run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
           files: dist/*

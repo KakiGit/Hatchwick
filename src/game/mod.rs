@@ -1,11 +1,6 @@
 pub(crate) mod balance;
-pub mod battle;
-pub mod biome;
-pub mod items;
 mod minigame;
 
-pub use battle::{Battle, BattleState};
-pub use items::{Character, Depot, Item, ItemKind as GearKind, Rarity, Stats};
 pub use minigame::{
     COLUMNS as MINI_COLUMNS, DURATION as MINI_DURATION, ItemKind, MiniGame, MiniSummary,
     ROWS as MINI_ROWS,
@@ -13,7 +8,9 @@ pub use minigame::{
 
 use crate::rng::Rng;
 use balance::*;
-use items::{Character as HatchCharacter, Depot as ItemDepot};
+
+/// Hatch seed salt for the cosmetic six-tone pet palette.
+const LOOK_SALT: u64 = 0xC0FF_EE12_3456_789A;
 
 pub(crate) const CD_TREAT: usize = 0;
 pub(crate) const CD_MEDICINE: usize = 1;
@@ -201,8 +198,8 @@ pub struct Game {
     pub(crate) cooldowns: [f64; COOLDOWN_SLOTS],
     pub(crate) rng: Rng,
     pub(crate) hatch_seed: u64,
-    pub(crate) character: HatchCharacter,
-    pub(crate) depot: ItemDepot,
+    /// Cosmetic palette index (0..6) derived from the hatch seed.
+    pub(crate) palette: u8,
 }
 
 impl Game {
@@ -232,112 +229,13 @@ impl Game {
             cooldowns: [0.0; COOLDOWN_SLOTS],
             rng: Rng::from_seed(seed),
             hatch_seed,
-            character: Character::generate(hatch_seed),
-            depot: Depot::starter(hatch_seed),
+            palette: palette_for(hatch_seed),
         }
     }
 
-    pub fn character(&self) -> &Character {
-        &self.character
-    }
-
-    pub fn depot(&self) -> &Depot {
-        &self.depot
-    }
-
-    pub(crate) fn depot_mut(&mut self) -> &mut Depot {
-        &mut self.depot
-    }
-
-    pub fn battle_stats(&self) -> Stats {
-        self.character.stats.plus(self.depot.total_stats())
-    }
-
-    pub fn can_battle(&self) -> Result<(), String> {
-        if !self.alive {
-            return Err(format!("{} is gone.", self.name));
-        }
-        if self.stage == Stage::Egg {
-            return Err(format!("{} is still an egg.", self.name));
-        }
-        if self.asleep {
-            return Err(format!("{} is asleep. Wake up first.", self.name));
-        }
-        if self.sick {
-            return Err(format!("{} is too ill to delve.", self.name));
-        }
-        if self.energy < 15.0 {
-            return Err(format!("{} is too tired to delve.", self.name));
-        }
-        Ok(())
-    }
-
-    /// Finish a Delve run: grant generated gear, small care effects, and events.
-    pub fn finish_battle(
-        &mut self,
-        victory: bool,
-        kills: u32,
-        elapsed: f64,
-    ) -> (Vec<Item>, Vec<Event>) {
-        if !self.alive {
-            return (Vec::new(), Vec::new());
-        }
-        let mut loot = Vec::new();
-        let count = if victory {
-            2
-        } else if kills >= 5 && elapsed >= 8.0 {
-            1
-        } else {
-            0
-        };
-        let luck_bonus = (kills / 8).min(22) + if victory { 12 } else { 0 };
-        for index in 0..count {
-            let rarity = items::roll_rarity(&mut self.rng, luck_bonus);
-            let kind = if index % 2 == 0 && victory {
-                if self.rng.range(2) == 0 {
-                    items::ItemKind::Weapon
-                } else {
-                    items::ItemKind::Decor
-                }
-            } else if victory {
-                items::ItemKind::Decor
-            } else {
-                if self.rng.range(2) == 0 {
-                    items::ItemKind::Weapon
-                } else {
-                    items::ItemKind::Decor
-                }
-            };
-            let item = Item::random(&mut self.rng, kind, rarity);
-            if self.depot.add(item.clone()).is_some() {
-                loot.push(item);
-            }
-        }
-        self.energy = (self.energy - 6.0).max(0.0);
-        let result_message = if victory {
-            self.happiness = (self.happiness + 12.0).min(100.0);
-            self.bond = (self.bond + 2.0).min(100.0);
-            self.discipline = (self.discipline + 0.5).min(100.0);
-            format!("{} cleared the Delve ({} kills)!", self.name, kills)
-        } else {
-            self.happiness = (self.happiness + 3.0).min(100.0);
-            format!(
-                "{} returned from the Delve after {} kills.",
-                self.name, kills
-            )
-        };
-        let mut events = vec![Event::Message(result_message)];
-        if !loot.is_empty() {
-            let names: Vec<String> = loot
-                .iter()
-                .map(|item| format!("{} ({})", item.name, item.rarity.label()))
-                .collect();
-            events.push(Event::Message(format!(
-                "Found in the Delve: {}.",
-                names.join(", ")
-            )));
-        }
-        (loot, events)
+    /// Cosmetic palette index (0..6) used to tint the pet sprite.
+    pub fn palette(&self) -> u8 {
+        self.palette
     }
 
     pub fn mood(&self) -> &'static str {
@@ -887,8 +785,12 @@ impl Game {
         } else if self.species == Species::None {
             self.species = self.choose_species();
         }
-        self.character = Character::generate(self.hatch_seed);
+        self.palette = palette_for(self.hatch_seed);
     }
+}
+
+fn palette_for(hatch_seed: u64) -> u8 {
+    Rng::from_seed(hatch_seed ^ LOOK_SALT).range(6) as u8
 }
 
 fn stage_for_age(age: f64) -> Stage {

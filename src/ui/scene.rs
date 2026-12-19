@@ -1,11 +1,10 @@
 use std::f64::consts::{PI, TAU};
 
 use crate::app::{Effect, EffectKind};
-use crate::engine::EngineGraphics;
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, Stage};
+use termforge::EngineGraphics;
 
 use super::Canvas;
-use super::item_art;
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::sprites::{PetSprite, sprite_for};
 
@@ -207,20 +206,13 @@ pub(crate) fn draw_scene(
         game,
         reduce_motion,
     );
-    let pet = draw_pet(
-        &mut pixels,
-        &sprite,
-        game,
-        effect,
-        anim,
-        pet_t,
-        metrics,
-        reduce_motion,
-    );
+    let pose = pet_pose(w, metrics, game, effect, pet_t, reduce_motion);
     if game.alive && game.stage != Stage::Egg {
-        draw_fairy(&mut pixels, pet, ambient_t);
-        draw_worn_gear(&mut pixels, game, pet, ambient_t, reduce_motion);
+        // Companion ornaments sit behind the pet so translucent sparkles and
+        // wings never tint the pet's palette near its ears or face.
+        draw_fairy(&mut pixels, pose.metrics, ambient_t);
     }
+    let pet = draw_pet(&mut pixels, &sprite, game, anim, pet_t, pose);
     if !game.alive {
         draw_halo(&mut pixels, pet, &sprite);
     }
@@ -601,21 +593,23 @@ fn draw_shadow(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_pet(
-    pixels: &mut PixelCanvas,
-    sprite: &PetSprite,
+#[derive(Debug, Clone, Copy)]
+struct PetPose {
+    metrics: Metrics,
+    waking_happy: bool,
+}
+
+fn pet_pose(
+    pixels_width: i32,
+    metrics: Metrics,
     game: &Game,
     effect: Option<Effect>,
-    anim: f64,
     pet_t: f64,
-    metrics: Metrics,
     reduce_motion: bool,
-) -> Metrics {
+) -> PetPose {
     let s = metrics.scale;
     let sf = f64::from(s);
     let hx = metrics.hscale;
-    let sx = s * hx;
     let mut dx = 0.0_f64;
     let mut dy = 0.0_f64;
     let alive = game.alive;
@@ -678,13 +672,45 @@ fn draw_pet(
         }
     }
 
-    let ox = (pixels.width() - metrics.width) / 2 + (dx * f64::from(hx)).round() as i32;
+    // Align the pet to the cell pixel grid so HD quadrant cells never split
+    // an art column across two neighboring pixels.
+    let mut ox = (pixels_width - metrics.width) / 2 + (dx * f64::from(hx)).round() as i32;
+    ox -= ox.rem_euclid(hx);
     let oy = metrics.base_top + dy.round() as i32;
+    PetPose {
+        metrics: Metrics {
+            center_x: ox + metrics.width / 2,
+            base_top: oy,
+            width: metrics.width,
+            height: metrics.height,
+            scale: s,
+            hscale: hx,
+        },
+        waking_happy,
+    }
+}
+
+fn draw_pet(
+    pixels: &mut PixelCanvas,
+    sprite: &PetSprite,
+    game: &Game,
+    anim: f64,
+    pet_t: f64,
+    pose: PetPose,
+) -> Metrics {
+    let metrics = pose.metrics;
+    let s = metrics.scale;
+    let sf = f64::from(s);
+    let hx = metrics.hscale;
+    let sx = s * hx;
+    let ox = metrics.center_x - metrics.width / 2;
+    let oy = metrics.base_top;
+    let alive = game.alive;
     let egg_urgent = game.stage == Stage::Egg && game.age >= HATCH_CRACK_AGE;
     let egg_angle = if egg_urgent { 7.5 } else { 3.2 };
     let egg_amp = if egg_urgent { 0.26 } else { 0.11 };
 
-    let closed = !alive || game.asleep || waking_happy || blinking(pet_t);
+    let closed = !alive || game.asleep || pose.waking_happy || blinking(pet_t);
     let sick_tint = alive && game.sick && !game.asleep;
     let eyes = sprite.eye_clusters();
     let center_row = f64::from(sprite.height) * 0.5;
@@ -765,14 +791,7 @@ fn draw_pet(
         paint_art_pixel(pixels, ox + cx * sx, oy + 2 * s, s, sprite.palette.gem);
     }
 
-    Metrics {
-        center_x: ox + metrics.width / 2,
-        base_top: oy,
-        width: metrics.width,
-        height: metrics.height,
-        scale: s,
-        hscale: hx,
-    }
+    metrics
 }
 
 fn map_pet_color(ch: char, palette: &super::sprites::Palette, sick: bool) -> Option<Rgb> {
@@ -803,89 +822,6 @@ fn paint_art_pixel(pixels: &mut PixelCanvas, x: i32, y: i32, scale: i32, color: 
 fn blinking(t: f64) -> bool {
     let phase = (t + 0.7) % 4.3;
     phase > 4.12
-}
-
-fn draw_worn_gear(
-    pixels: &mut PixelCanvas,
-    game: &Game,
-    pet: Metrics,
-    ambient_t: f64,
-    reduce_motion: bool,
-) {
-    let s = pet.scale;
-    let sf = f64::from(s);
-    let hxf = f64::from(pet.hscale);
-    let icon_size = if pet.base_top < 8 * s { 5 } else { 7 };
-    let bob = if reduce_motion {
-        0
-    } else {
-        (ambient_t * 2.1).sin().mul_add(1.0 * sf, 0.0).round() as i32
-    };
-    let half_w = pet.width / 2;
-
-    if let Some(item) = game.depot().worn_item(0) {
-        let sway = if reduce_motion {
-            0
-        } else {
-            (ambient_t * 0.8).cos().mul_add(1.5 * sf * hxf, 0.0).round() as i32
-        };
-        let cx = pet.center_x - half_w - (4.0 * sf * hxf).round() as i32 + sway;
-        let cy = pet.base_top + (f64::from(pet.height) * 0.50) as i32 + bob;
-        item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
-        worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 0.0);
-    }
-    if let Some(item) = game.depot().worn_item(1) {
-        let icon_px = icon_size * s;
-        let top = (pet.base_top - icon_px - s).max(2);
-        let cx = pet.center_x;
-        let cy = top + icon_px / 2;
-        item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
-        worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 2.1);
-    }
-    if let Some(item) = game.depot().worn_item(2) {
-        let sway = if reduce_motion {
-            0
-        } else {
-            (ambient_t * 0.8 + PI)
-                .cos()
-                .mul_add(1.5 * sf * hxf, 0.0)
-                .round() as i32
-        };
-        let cx = pet.center_x + half_w + (4.0 * sf * hxf).round() as i32 + sway;
-        let cy = pet.base_top + (f64::from(pet.height) * 0.42) as i32 - bob;
-        item_art::draw_icon_centered(pixels, &item.appearance, item.kind, cx, cy, icon_size, s);
-        worn_sparkles(pixels, item, cx, cy, icon_size * s, ambient_t, 4.2);
-    }
-}
-
-fn worn_sparkles(
-    pixels: &mut PixelCanvas,
-    item: &crate::game::items::Item,
-    cx: i32,
-    cy: i32,
-    icon_px: i32,
-    ambient_t: f64,
-    phase: f64,
-) {
-    use crate::game::items::Rarity;
-    if !matches!(item.rarity, Rarity::Epic | Rarity::Legendary) {
-        return;
-    }
-    let color = item_art::rarity_color(item.rarity);
-    let count = if item.rarity == Rarity::Legendary {
-        5
-    } else {
-        3
-    };
-    for index in 0..count {
-        let angle = ambient_t * 1.8 + phase + index as f64 * TAU / f64::from(count);
-        let radius = f64::from(icon_px) * 0.62 + 1.5;
-        let hx = f64::from(pixels.horizontal_scale());
-        let x = cx + (angle.cos() * radius * hx).round() as i32;
-        let y = cy + (angle.sin() * radius * 0.8).round() as i32;
-        let twinkle = 0.5 + 0.5 * (ambient_t * 5.0 + index as f64 * 2.0 + phase).sin();
-        pixels.sparkle(x, y, color, 1, 0.35 + 0.5 * twinkle);
-    }
 }
 
 fn draw_fairy(pixels: &mut PixelCanvas, pet: Metrics, ambient_t: f64) {

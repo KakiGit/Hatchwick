@@ -18,7 +18,7 @@ impl Drop for TempDir {
 
 fn temp_store() -> (TempDir, Store) {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("hatchwick-test-{}-{id}", std::process::id()));
+    let dir = env::temp_dir().join(format!("termagotchi-test-{}-{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let store = Store::new(dir.join("save.txt"));
@@ -62,7 +62,17 @@ fn backup_text(store: &Store) -> String {
 }
 
 fn reseal(body: String) -> String {
-    format!("HATCHWICK 1 {:016x}\n{body}", checksum(body.as_bytes()))
+    format!("TERMAGOTCHI 2 {:016x}\n{body}", checksum(body.as_bytes()))
+}
+
+fn legacy_v1(game: &Game, saved_at: u64) -> String {
+    let text = encode(game, saved_at);
+    let (_, body) = text.split_once('\n').expect("header");
+    let legacy_body = format!("{body}depot=ignored\n");
+    format!(
+        "HATCHWICK 1 {:016x}\n{legacy_body}",
+        checksum(legacy_body.as_bytes())
+    )
 }
 
 #[test]
@@ -83,17 +93,8 @@ fn save_round_trip_keeps_every_field() {
     assert!(
         fs::read_to_string(store.path())
             .expect("read save")
-            .starts_with("HATCHWICK 1 ")
+            .starts_with("TERMAGOTCHI 2 ")
     );
-}
-
-#[test]
-fn legacy_pocket_pet_saves_still_load() {
-    let game = Game::new("Mochi", 1, 1);
-    let text = encode(&game, 9).replacen("HATCHWICK 1", "POCKETPET 1", 1);
-    let saved = decode(&text).expect("legacy save loads");
-    assert_eq!(saved.game, game);
-    assert_eq!(saved.saved_at, 9);
 }
 
 #[test]
@@ -138,7 +139,7 @@ fn corrupt_main_offers_the_backup() {
 
     match store.load() {
         LoadOutcome::Corrupt { message, backup } => {
-            assert!(message.contains("not a Hatchwick save"), "{message}");
+            assert!(message.contains("not a Termagotchi save"), "{message}");
             assert_eq!(backup.expect("backup available").game, first);
         }
         other => panic!("expected corruption, got {other:?}"),
@@ -180,7 +181,7 @@ fn tampering_is_caught_by_the_checksum() {
 #[test]
 fn newer_versions_are_rejected_without_touching_the_file() {
     let (_dir, store) = temp_store();
-    let text = encode(&Game::new("Mochi", 1, 1), 5).replacen("HATCHWICK 1", "HATCHWICK 2", 1);
+    let text = encode(&Game::new("Mochi", 1, 1), 5).replacen("TERMAGOTCHI 2", "TERMAGOTCHI 3", 1);
     fs::write(store.path(), &text).expect("write future save");
 
     match store.load() {
@@ -236,6 +237,41 @@ fn living_pet_with_a_death_cause_is_rejected() {
 }
 
 #[test]
+fn legacy_hatchwick_saves_load_and_drop_depot_data() {
+    let (_dir, _store) = temp_store();
+    let game = sample_game();
+    let text = legacy_v1(&game, 777);
+    let saved = decode(&text).expect("legacy save decodes");
+    assert_eq!(saved.game, game);
+    assert_eq!(saved.saved_at, 777);
+}
+
+#[test]
+fn legacy_default_path_migrates_to_the_new_location() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("termagotchi-migrate-{}-{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let legacy_path = dir.join("hatchwick").join("save.txt");
+    fs::create_dir_all(legacy_path.parent().unwrap()).expect("legacy dir");
+    let game = sample_game();
+    fs::write(&legacy_path, legacy_v1(&game, 55)).expect("legacy save");
+    let path = dir.join("termagotchi").join("save.txt");
+    let store = Store {
+        path: path.clone(),
+        legacy_path: Some(legacy_path),
+    };
+    let saved = loaded(&store);
+    assert_eq!(saved.game, game);
+    assert!(path.exists(), "legacy save was migrated");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("TERMAGOTCHI 2 ")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn missing_file_is_not_confused_with_corruption() {
     let (_dir, store) = temp_store();
     fs::write(
@@ -244,24 +280,4 @@ fn missing_file_is_not_confused_with_corruption() {
     )
     .expect("backup");
     assert!(matches!(store.load(), LoadOutcome::Missing));
-}
-
-#[test]
-fn older_hatchwick_saves_without_depot_fields_get_a_starter_kit() {
-    let game = Game::new("Mochi", 1, 1);
-    let text = encode(&game, 9);
-    let (_, body) = text.split_once('\n').expect("header");
-    let stripped: String = body
-        .lines()
-        .filter(|line| !line.starts_with("hatch_seed=") && !line.starts_with("depot="))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    let legacy = format!(
-        "HATCHWICK 1 {:016x}\n{stripped}",
-        checksum(stripped.as_bytes())
-    );
-    let saved = decode(&legacy).expect("older save loads");
-    assert_eq!(saved.game.name, "Mochi");
-    assert_eq!(saved.game.depot().item_count(), 2);
-    assert_eq!(saved.game.depot().weapons().len(), 1);
 }

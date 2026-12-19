@@ -1,13 +1,9 @@
-mod battle;
-mod canvas;
-mod depot;
-mod item_art;
 mod pixel;
 mod scene;
 mod sprites;
 mod studio;
 
-pub use canvas::{Canvas, Cell};
+pub use termforge::{Canvas, Cell};
 
 use std::env;
 use std::fmt::Write as _;
@@ -15,8 +11,8 @@ use std::fmt::Write as _;
 use crossterm::style::Color as C;
 
 use crate::app::{App, Mode};
-use crate::engine::{EngineGraphics, PixelMode, colors_enabled as engine_colors_enabled};
 use crate::game::{DeathCause, Game, MiniGame, Species, Stage, format_age};
+use termforge::{EngineGraphics, PixelMode, colors_enabled as engine_colors_enabled};
 
 pub const MIN_WIDTH: i32 = 50;
 pub const MIN_HEIGHT: i32 = 13;
@@ -70,10 +66,7 @@ const HELP_ROWS: &[(&str, bool)] = &[
         false,
     ),
     (" [8] Pet        raises bond and a little happiness", false),
-    (
-        " [B] Battle Delve  [D] Depot  [E] Wear  [V] 3D Studio",
-        false,
-    ),
+    (" [V] 3D Studio  inspect your companion in 3D", false),
     ("LIFE", true),
     (
         " Egg 1m > Baby 10m > Child 1h > Teen 4h > Adult 24h > Elder 48h",
@@ -106,7 +99,7 @@ const COMPACT_HELP_ROWS: &[(&str, bool)] = &[
     ("CARE", true),
     (" 1 Meal  2 Treat  3 Play  4 Clean", false),
     (" 5 Sleep  6 Medicine  7 Train  8 Pet", false),
-    (" [B] Battle  [D] Depot  [E] Wear  [V] 3D", false),
+    (" [V] 3D Studio  inspect your companion in 3D", false),
     ("LIFE", true),
     (" Egg>Baby>Child>Teen>Adult>Elder (48h)", false),
     (" Neglect causes illness and care mistakes.", false),
@@ -159,12 +152,6 @@ pub fn render_into(app: &App, canvas: &mut Canvas, graphics: &mut EngineGraphics
             draw_confirm(canvas, app);
         }
         Mode::MiniGame => draw_mini(canvas, app, color, graphics),
-        Mode::ConfirmBattle => {
-            draw_main(canvas, app, color, graphics);
-            draw_battle_confirm(canvas);
-        }
-        Mode::Depot => depot::draw_depot(canvas, app, graphics.mode()),
-        Mode::Battle => battle::draw_battle(canvas, app, color, graphics),
         Mode::Recover => draw_recover(canvas, app),
         Mode::Dead => draw_dead(canvas, app, color, graphics),
         Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
@@ -176,13 +163,9 @@ fn colors_enabled() -> bool {
 }
 
 fn reduced_motion() -> bool {
-    [
-        "HATCHWICK_REDUCED_MOTION",
-        "POCKET_PET_REDUCED_MOTION",
-        "NO_MOTION",
-    ]
-    .iter()
-    .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+    ["TERMAGOTCHI_REDUCED_MOTION", "NO_MOTION"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 fn compact_layout(canvas: &Canvas) -> bool {
@@ -195,7 +178,6 @@ fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool, graphics: &mu
         Mode::Dead => draw_dead(canvas, app, color, graphics),
         Mode::Recover => draw_recover(canvas, app),
         Mode::Help => draw_help(canvas),
-        Mode::ConfirmBattle => draw_main(canvas, app, color, graphics),
         Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
         _ => draw_main(canvas, app, color, graphics),
     }
@@ -431,7 +413,7 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineG
         draw_hint_bar(
             canvas,
             y,
-            "[H] Help [B] Battle [D] Depot [V] 3D [S] Save [Q] Quit",
+            "[H] Help [V] 3D Studio [S] Save [Q] Quit",
             message,
         );
     }
@@ -488,7 +470,7 @@ fn draw_name_entry_full(
         reduced_motion(),
     );
     canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ HATCHWICK", BAR_GOLD, BAR_BG, true);
+    canvas.text_on(1, 0, "✦ TERMAGOTCHI", BAR_GOLD, BAR_BG, true);
     canvas.center_on(
         0,
         w,
@@ -523,7 +505,7 @@ fn draw_name_entry_compact(
     let height = canvas.height();
 
     canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ HATCHWICK", BAR_GOLD, BAR_BG, true);
+    canvas.text_on(1, 0, "✦ TERMAGOTCHI", BAR_GOLD, BAR_BG, true);
     let right = "New friend";
     let rx = (w - 1 - right.chars().count() as i32).max(1);
     canvas.text_on(rx, 0, right, BAR_MUTED, BAR_BG, false);
@@ -601,7 +583,7 @@ fn draw_help(canvas: &mut Canvas) {
     let (w, h) = (canvas.width(), canvas.height());
     let full = w >= 72 && h >= 23;
     canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
-    canvas.text_on(2, 0, "✦ HATCHWICK", BAR_GOLD, DARK_BG, true);
+    canvas.text_on(2, 0, "✦ TERMAGOTCHI", BAR_GOLD, DARK_BG, true);
     canvas.text_on(16, 0, "/ HOW TO PLAY", BAR_INK, DARK_BG, false);
     canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
 
@@ -753,7 +735,7 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         reduced_motion(),
     );
     canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ HATCHWICK", BAR_GOLD, BAR_BG, true);
+    canvas.text_on(1, 0, "✦ TERMAGOTCHI", BAR_GOLD, BAR_BG, true);
     canvas.center_on(
         0,
         w,
@@ -910,7 +892,7 @@ fn draw_recover_full(canvas: &mut Canvas, app: &App) {
     let (w, h) = (canvas.width(), canvas.height());
     let max_chars = (w - 8).max(0) as usize;
     canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
-    canvas.text_on(2, 0, "✦ HATCHWICK", BAR_GOLD, DARK_BG, true);
+    canvas.text_on(2, 0, "✦ TERMAGOTCHI", BAR_GOLD, DARK_BG, true);
     canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
     canvas.center_on(
         0,
@@ -1016,7 +998,7 @@ fn draw_recover_compact(canvas: &mut Canvas, app: &App) {
     let (w, h) = (canvas.width(), canvas.height());
     let max_chars = (w - 4).max(0) as usize;
     canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
-    canvas.text_on(2, 0, "✦ HATCHWICK", BAR_GOLD, DARK_BG, true);
+    canvas.text_on(2, 0, "✦ TERMAGOTCHI", BAR_GOLD, DARK_BG, true);
     canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
     canvas.center_on(
         0,
@@ -1119,42 +1101,6 @@ fn clipped(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn draw_battle_confirm(canvas: &mut Canvas) {
-    let (w, h) = (canvas.width(), canvas.height());
-    let box_width = 54.min(w - 4);
-    let box_height = 7;
-    let x = (w - box_width) / 2;
-    let y = (h - box_height) / 2;
-    draw_panel(canvas, x, y, box_width, box_height, PAPER, EDGE);
-    canvas.center_on(
-        x + 1,
-        box_width - 2,
-        y + 1,
-        "Enter the Delve?",
-        rgb(0xC85C7A),
-        PAPER,
-        true,
-    );
-    canvas.center_on(
-        x + 1,
-        box_width - 2,
-        y + 2,
-        "Waves await. Bring your depot gear.",
-        INK,
-        PAPER,
-        false,
-    );
-    canvas.center_on(
-        x + 1,
-        box_width - 2,
-        y + 4,
-        "[Y] Start battle      [N] Back",
-        INK,
-        PAPER,
-        true,
-    );
-}
-
 fn draw_confirm(canvas: &mut Canvas, app: &App) {
     let (w, h) = (canvas.width(), canvas.height());
     let box_width = 54.min(w - 4);
@@ -1167,7 +1113,7 @@ fn draw_confirm(canvas: &mut Canvas, app: &App) {
         x + 1,
         box_width - 2,
         y + 1,
-        "Quit Hatchwick?",
+        "Quit Termagotchi?",
         rgb(0xC85C7A),
         PAPER,
         true,

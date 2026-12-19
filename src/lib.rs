@@ -1,6 +1,5 @@
 pub mod app;
 pub mod clock;
-pub mod engine;
 pub mod game;
 #[cfg(feature = "demo-recorder")]
 pub mod recorder;

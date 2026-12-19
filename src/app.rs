@@ -7,13 +7,11 @@ use crossterm::event::{
 };
 
 use crate::clock::Delta;
-use crate::engine::{EngineGraphics, ShellGame};
-use crate::game::battle::{Battle, BattleState};
-use crate::game::items::{DEPOT_COLS, DEPOT_ROWS, Item};
 use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span};
 use crate::store::{LoadOutcome, Saved, Store};
 use crate::studio::StudioState;
 use crate::ui::{self, Canvas};
+use termforge::{DirectionInput, EngineGraphics, ShellGame};
 
 pub(crate) const LOG_LIMIT: usize = 3;
 const AUTOSAVE_SECS: f64 = 30.0;
@@ -29,143 +27,9 @@ pub enum Mode {
     Help,
     ConfirmQuit,
     MiniGame,
-    ConfirmBattle,
-    Depot,
-    Battle,
     Recover,
     Dead,
     Studio,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Hold {
-    held: bool,
-    repeating: bool,
-    age: f64,
-}
-
-impl Hold {
-    fn press(&mut self, repeated: bool) {
-        if self.held || repeated {
-            self.repeating = true;
-        }
-        self.held = true;
-        self.age = 0.0;
-    }
-
-    fn release(&mut self) {
-        *self = Self::default();
-    }
-
-    fn advance(&mut self, dt: f64, reliable_release: bool, allow_grace: bool) -> bool {
-        if !self.held {
-            return false;
-        }
-        self.age += dt;
-        if reliable_release {
-            if self.age > 5.0 {
-                self.release();
-                return false;
-            }
-            return true;
-        }
-        if self.repeating {
-            if self.age > 0.14 {
-                self.release();
-                return false;
-            }
-            true
-        } else if allow_grace {
-            // Legacy terminals send auto-repeat presses but no key-up event.
-            // Keep continuous movement alive long enough to bridge the OS
-            // repeat delay, then auto-repeat events keep refreshing it.
-            if self.age > 0.85 {
-                self.release();
-                false
-            } else {
-                true
-            }
-        } else {
-            false
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Holds {
-    left: Hold,
-    right: Hold,
-    up: Hold,
-    down: Hold,
-}
-
-impl Holds {
-    fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    fn direction(code: &KeyCode) -> Option<u8> {
-        match code {
-            KeyCode::Left | KeyCode::Char('a' | 'A') => Some(0),
-            KeyCode::Right | KeyCode::Char('d' | 'D') => Some(1),
-            KeyCode::Up | KeyCode::Char('w' | 'W') => Some(2),
-            KeyCode::Down | KeyCode::Char('s' | 'S') => Some(3),
-            _ => None,
-        }
-    }
-
-    /// Returns true when this is a fresh press (not an auto-repeat).
-    ///
-    /// On terminals that report key releases, orthogonal holds can coexist for
-    /// diagonal movement. On legacy terminals without key-up events, a new
-    /// direction takes exclusive control immediately: otherwise a stale old
-    /// direction ghosts alongside the new one for the grace window, halving
-    /// speed and making turns feel delayed.
-    fn press(&mut self, code: &KeyCode, repeated: bool, exclusive: bool) -> bool {
-        let Some(direction) = Self::direction(code) else {
-            return false;
-        };
-        if exclusive {
-            self.clear();
-        } else {
-            match direction {
-                0 => self.right.release(),
-                1 => self.left.release(),
-                2 => self.down.release(),
-                _ => self.up.release(),
-            }
-        }
-        let hold = match direction {
-            0 => &mut self.left,
-            1 => &mut self.right,
-            2 => &mut self.up,
-            _ => &mut self.down,
-        };
-        let fresh = !hold.held && !repeated;
-        hold.press(repeated);
-        fresh
-    }
-
-    fn release(&mut self, code: &KeyCode) {
-        match Self::direction(code) {
-            Some(0) => self.left.release(),
-            Some(1) => self.right.release(),
-            Some(2) => self.up.release(),
-            Some(3) => self.down.release(),
-            _ => {}
-        }
-    }
-
-    fn axes(&mut self, dt: f64, reliable_release: bool, allow_grace: bool) -> (f64, f64) {
-        let left = self.left.advance(dt, reliable_release, allow_grace);
-        let right = self.right.advance(dt, reliable_release, allow_grace);
-        let up = self.up.advance(dt, reliable_release, allow_grace);
-        let down = self.down.advance(dt, reliable_release, allow_grace);
-        (
-            f64::from(right) - f64::from(left),
-            f64::from(down) - f64::from(up),
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,16 +106,9 @@ pub struct App {
     pub(crate) anim_time: f64,
     pub(crate) night: f64,
     pub(crate) effect: Option<Effect>,
-    pub(crate) battle: Option<Battle>,
-    pub(crate) battle_loot: Vec<Item>,
-    pub(crate) battle_result_age: f64,
-    pub(crate) depot_cursor: usize,
-    pub(crate) depot_held: Option<usize>,
-    pub(crate) depot_message: String,
     pub(crate) studio: StudioState,
-    battle_rewarded: bool,
     reliable_release: bool,
-    holds: Holds,
+    holds: DirectionInput,
     mini_step_timer: f64,
     message_age: f64,
     autosave: f64,
@@ -276,16 +133,9 @@ impl App {
             anim_time: 0.0,
             night: 0.0,
             effect: None,
-            battle: None,
-            battle_loot: Vec::new(),
-            battle_result_age: 0.0,
-            depot_cursor: 0,
-            depot_held: None,
-            depot_message: String::new(),
             studio: StudioState::new(),
-            battle_rewarded: false,
             reliable_release: true,
-            holds: Holds::default(),
+            holds: DirectionInput::new(),
             mini_step_timer: 0.0,
             message_age: 0.0,
             autosave: 0.0,
@@ -319,10 +169,6 @@ impl App {
 
     pub fn mini(&self) -> Option<&MiniGame> {
         self.mini.as_ref()
-    }
-
-    pub fn battle(&self) -> Option<&Battle> {
-        self.battle.as_ref()
     }
 
     /// Tell the app whether the terminal reports key-release events.
@@ -365,14 +211,6 @@ impl App {
             self.tick_mini(dt, now);
             return;
         }
-        if self.mode == Mode::Battle {
-            self.tick_battle(dt, now);
-            return;
-        }
-        if self.mode == Mode::Depot {
-            self.holds.clear();
-            return;
-        }
         if !self.simulating() {
             return;
         }
@@ -401,13 +239,7 @@ impl App {
         if self.mode == Mode::MiniGame {
             self.abort_mini(now);
         }
-        if self.mode == Mode::Battle {
-            self.battle = None;
-            self.battle_loot.clear();
-            self.holds.clear();
-            self.mode = Mode::Active;
-        }
-        if matches!(self.mode, Mode::ConfirmBattle | Mode::Depot | Mode::Studio) {
+        if self.mode == Mode::Studio {
             self.holds.clear();
             self.mode = Mode::Active;
         }
@@ -487,39 +319,6 @@ impl App {
         }
     }
 
-    fn tick_battle(&mut self, dt: f64, now: u64) {
-        let (dx, dy) = self.holds.axes(dt, self.reliable_release, true);
-        let finished = if let Some(battle) = self.battle.as_mut() {
-            battle.tick(dt, dx, dy);
-            battle.finished()
-        } else {
-            self.mode = Mode::Active;
-            return;
-        };
-        if finished {
-            self.battle_result_age += dt;
-        }
-        if finished && !self.battle_rewarded {
-            self.battle_rewarded = true;
-            let (victory, kills, time) = self
-                .battle
-                .as_ref()
-                .map(|battle| {
-                    (
-                        battle.state == BattleState::Victory,
-                        battle.kills,
-                        battle.time,
-                    )
-                })
-                .unwrap_or((false, 0, 0.0));
-            let (loot, events) = self.game.finish_battle(victory, kills, time);
-            self.battle_loot = loot;
-            self.record_events(events);
-            self.autosave = 0.0;
-            self.save_now(now);
-        }
-    }
-
     fn finish_mini(&mut self, summary: MiniSummary, now: u64) {
         self.mini = None;
         self.holds.clear();
@@ -578,9 +377,6 @@ impl App {
             Mode::Help => self.key_help(key),
             Mode::ConfirmQuit => self.key_confirm(key, now),
             Mode::MiniGame => self.key_mini(key, fresh_press, now),
-            Mode::ConfirmBattle => self.key_battle_confirm(key, now),
-            Mode::Depot => self.key_depot(key, now),
-            Mode::Battle => self.key_battle(key, now),
             Mode::Recover => self.key_recover(key, now),
             Mode::Dead => self.key_dead(key),
             Mode::Studio => self.key_studio(key),
@@ -601,43 +397,8 @@ impl App {
                     self.click_action(mouse.column, mouse.row, width, height, now);
                 }
             }
-            Mode::Battle => {
-                if matches!(
-                    mouse.kind,
-                    MouseEventKind::Down(MouseButton::Left)
-                        | MouseEventKind::Drag(MouseButton::Left)
-                ) {
-                    self.click_battle_target(mouse.column, mouse.row, width, height);
-                }
-            }
             _ => {}
         }
-    }
-
-    fn click_battle_target(&mut self, column: u16, row: u16, width: u16, height: u16) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        let row = i32::from(row);
-        let height_i = i32::from(height);
-        if row == 0 || row >= height_i - 1 {
-            return;
-        }
-        let Some(battle) = self.battle.as_mut() else {
-            return;
-        };
-        if battle.finished() {
-            return;
-        }
-        let scene_rows = (height_i - 2).max(1);
-        let col = f64::from(column.min(width - 1));
-        let rel_row = row - 1;
-        let cam_x = battle.player_x - f64::from(width) / 2.0;
-        let cam_y = battle.player_y - f64::from(scene_rows);
-        let world_x = cam_x + col + 0.5;
-        let world_y = cam_y + f64::from(rel_row) * 2.0 + 1.0;
-        battle.set_move_target(world_x, world_y);
-        self.holds.clear();
     }
 
     fn click_action(&mut self, column: u16, row: u16, width: u16, height: u16, now: u64) {
@@ -694,13 +455,6 @@ impl App {
                 self.abort_mini(now);
                 self.open_confirm();
             }
-            Mode::Battle | Mode::ConfirmBattle | Mode::Depot => {
-                self.battle = None;
-                self.battle_loot.clear();
-                self.holds.clear();
-                self.mode = Mode::Active;
-                self.open_confirm();
-            }
             _ => self.open_confirm(),
         }
     }
@@ -737,8 +491,6 @@ impl App {
             '6' => self.care(Action::Medicine, now),
             '7' => self.care(Action::Train, now),
             '8' => self.care(Action::Pet, now),
-            'b' => self.open_battle_confirm(),
-            'd' | 'i' => self.open_depot(),
             'v' => self.open_studio(),
             'h' | '?' => self.mode = Mode::Help,
             's' => self.manual_save(now),
@@ -747,171 +499,10 @@ impl App {
         }
     }
 
-    fn open_battle_confirm(&mut self) {
-        if let Err(reason) = self.game.can_battle() {
-            self.log(reason);
-        } else {
-            self.holds.clear();
-            self.mode = Mode::ConfirmBattle;
-        }
-    }
-
-    fn start_battle(&mut self, now: u64) {
-        if let Err(reason) = self.game.can_battle() {
-            self.log(reason);
-            self.mode = Mode::Active;
-            return;
-        }
-        let seed = now.rotate_left(17)
-            ^ self.game.hatch_seed.rotate_left(7)
-            ^ self.game.age.to_bits()
-            ^ u64::from(self.game.generation);
-        self.battle = Some(Battle::new(&self.game, seed));
-        self.battle_loot.clear();
-        self.battle_result_age = 0.0;
-        self.battle_rewarded = false;
-        self.holds.clear();
-        self.mode = Mode::Battle;
-    }
-
-    fn key_battle_confirm(&mut self, key: KeyEvent, now: u64) {
-        match key.code {
-            KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.start_battle(now),
-            KeyCode::Char('n' | 'N' | 'q' | 'Q') | KeyCode::Esc => {
-                self.holds.clear();
-                self.mode = Mode::Active;
-            }
-            _ => {}
-        }
-    }
-
-    fn key_battle(&mut self, key: KeyEvent, now: u64) {
-        let finished = self.battle.as_ref().is_some_and(Battle::finished);
-        if finished {
-            if matches!(
-                key.code,
-                KeyCode::Enter
-                    | KeyCode::Esc
-                    | KeyCode::Char(' ')
-                    | KeyCode::Char('b' | 'B' | 'd' | 'D')
-            ) {
-                self.leave_battle();
-            }
-        } else if key.code == KeyCode::Esc {
-            self.flee_battle(now);
-        }
-    }
-
-    fn leave_battle(&mut self) {
-        self.battle = None;
-        self.battle_loot.clear();
-        self.battle_result_age = 0.0;
-        self.battle_rewarded = false;
-        self.holds.clear();
-        self.mode = Mode::Active;
-    }
-
-    fn flee_battle(&mut self, now: u64) {
-        self.battle = None;
-        self.battle_loot.clear();
-        self.battle_result_age = 0.0;
-        self.battle_rewarded = false;
-        self.holds.clear();
-        self.mode = Mode::Active;
-        self.log(format!("{} fled the Delve.", self.game.name));
-        self.autosave = 0.0;
-        self.save_now(now);
-    }
-
     fn open_studio(&mut self) {
         self.holds.clear();
         self.studio.reset_camera();
         self.mode = Mode::Studio;
-    }
-
-    fn open_depot(&mut self) {
-        self.holds.clear();
-        self.depot_held = None;
-        self.depot_message.clear();
-        self.depot_cursor = self
-            .game
-            .depot()
-            .items()
-            .next()
-            .map(|(slot, _)| slot)
-            .unwrap_or(0);
-        self.mode = Mode::Depot;
-    }
-
-    fn key_depot(&mut self, key: KeyEvent, now: u64) {
-        let col = (self.depot_cursor % DEPOT_COLS) as i32;
-        let row = (self.depot_cursor / DEPOT_COLS) as i32;
-        match key.code {
-            KeyCode::Left | KeyCode::Char('a' | 'A') => {
-                let next = (col - 1).max(0) as usize;
-                self.depot_cursor = row as usize * DEPOT_COLS + next;
-            }
-            KeyCode::Right | KeyCode::Char('d' | 'D') => {
-                let next = (col + 1).min(DEPOT_COLS as i32 - 1) as usize;
-                self.depot_cursor = row as usize * DEPOT_COLS + next;
-            }
-            KeyCode::Up | KeyCode::Char('w' | 'W') => {
-                let next = (row - 1).max(0) as usize;
-                self.depot_cursor = next * DEPOT_COLS + col as usize;
-            }
-            KeyCode::Down | KeyCode::Char('s' | 'S') => {
-                let next = (row + 1).min(DEPOT_ROWS as i32 - 1) as usize;
-                self.depot_cursor = next * DEPOT_COLS + col as usize;
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => {
-                if let Some(source) = self.depot_held.take() {
-                    if source != self.depot_cursor {
-                        self.game.depot_mut().swap(source, self.depot_cursor);
-                        self.depot_message =
-                            format!("Moved item to cubby {}.", self.depot_cursor + 1);
-                        self.autosave = 0.0;
-                        self.save_now(now);
-                    } else {
-                        self.depot_message = "Put the item back.".to_string();
-                    }
-                } else if self.game.depot().get(self.depot_cursor).is_some() {
-                    self.depot_held = Some(self.depot_cursor);
-                    self.depot_message =
-                        "Picked up. Move and press Enter to place or swap.".to_string();
-                } else {
-                    self.depot_message = "Empty cubby.".to_string();
-                }
-            }
-            KeyCode::Char('e' | 'E') => match self.game.depot_mut().equip(self.depot_cursor) {
-                Ok(message) => {
-                    self.depot_message = message;
-                    self.autosave = 0.0;
-                    self.save_now(now);
-                }
-                Err(message) => self.depot_message = message,
-            },
-            KeyCode::Char('x' | 'X') | KeyCode::Delete | KeyCode::Backspace => {
-                if self.game.depot_mut().remove(self.depot_cursor).is_some() {
-                    if self.depot_held == Some(self.depot_cursor) {
-                        self.depot_held = None;
-                    }
-                    self.depot_message = "Discarded item.".to_string();
-                    self.autosave = 0.0;
-                    self.save_now(now);
-                } else {
-                    self.depot_message = "Nothing to discard.".to_string();
-                }
-            }
-            KeyCode::Esc | KeyCode::Char('b' | 'B') => {
-                if self.depot_held.take().is_some() {
-                    self.depot_message = "Put the item back.".to_string();
-                } else {
-                    self.holds.clear();
-                    self.mode = Mode::Active;
-                }
-            }
-            _ => {}
-        }
     }
 
     fn care(&mut self, action: Action, now: u64) {
@@ -1056,12 +647,6 @@ impl App {
         self.name_generation = generation.max(1);
         self.name_input.clear();
         self.mini = None;
-        self.battle = None;
-        self.battle_loot.clear();
-        self.battle_result_age = 0.0;
-        self.battle_rewarded = false;
-        self.depot_held = None;
-        self.depot_message.clear();
         self.holds.clear();
         self.effect = None;
         self.night = 0.0;
@@ -1080,12 +665,6 @@ impl App {
         self.game = Game::new(name, generation, seed);
         self.has_game = true;
         self.mini = None;
-        self.battle = None;
-        self.battle_loot.clear();
-        self.battle_result_age = 0.0;
-        self.battle_rewarded = false;
-        self.depot_held = None;
-        self.depot_message.clear();
         self.holds.clear();
         self.mode = Mode::Active;
         self.autosave = 0.0;
@@ -1095,9 +674,8 @@ impl App {
         self.recovery_backup = None;
         self.recovery_message.clear();
         self.messages.clear();
-        let trait_name = self.game.character().trait_kind.description();
         self.log(format!(
-            "A new egg appeared! {trait_name}. Keep {name} warm for a minute."
+            "A new egg appeared! Keep {name} warm for a minute."
         ));
         self.save_now(now);
     }
@@ -1114,12 +692,6 @@ impl App {
         self.game = game;
         self.has_game = true;
         self.mini = None;
-        self.battle = None;
-        self.battle_loot.clear();
-        self.battle_result_age = 0.0;
-        self.battle_rewarded = false;
-        self.depot_held = None;
-        self.depot_message.clear();
         self.holds.clear();
         self.autosave = 0.0;
         self.effect = None;
@@ -1220,7 +792,7 @@ impl ShellGame for App {
     }
 
     fn poll_interval(&self) -> Duration {
-        if matches!(self.mode, Mode::MiniGame | Mode::Battle | Mode::Studio) {
+        if matches!(self.mode, Mode::MiniGame | Mode::Studio) {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(50)

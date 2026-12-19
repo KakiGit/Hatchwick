@@ -7,8 +7,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
 use crate::app::App;
-use crate::game::battle::BATTLE_DURATION;
-use crate::game::items::DEPOT_SLOTS;
 use crate::game::{DeathCause, Game, Species, Stage};
 use crate::store::Store;
 
@@ -24,7 +22,7 @@ impl Drop for TempDir {
 
 fn temp_store() -> (TempDir, Store) {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!("hatchwick-ui-test-{}-{id}", std::process::id()));
+    let dir = env::temp_dir().join(format!("termagotchi-ui-test-{}-{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     let store = Store::new(dir.join("save.txt"));
@@ -85,7 +83,7 @@ fn name_screen_shows_the_prompt_and_default_generation() {
     let text = screen_text(&canvas);
 
     assert_eq!(canvas.cells().len(), 80 * 24);
-    assert!(text.contains("HATCHWICK"));
+    assert!(text.contains("TERMAGOTCHI"));
     assert!(text.contains("Name your pet (Enter for Mochi):"));
     assert!(text.contains("Generation 1 - your first egg."));
 }
@@ -170,7 +168,7 @@ fn confirm_dialog_draws_over_the_current_screen() {
     press(&mut app, KeyCode::Char('q'), 100);
     let text = screen_text(&render(&app, 80, 24));
 
-    assert!(text.contains("Quit Hatchwick?"));
+    assert!(text.contains("Quit Termagotchi?"));
     assert!(text.contains("Your progress will be saved."));
     assert!(text.contains("[Y] Save and quit"));
     assert!(text.contains("1 ▲ Meal"));
@@ -276,7 +274,7 @@ fn compact_screens_all_render_at_the_minimum_size() {
 
     let name_app = App::new(store.clone(), 100, 1);
     let name = screen_text(&render(&name_app, 50, 13));
-    assert!(name.contains("HATCHWICK"));
+    assert!(name.contains("TERMAGOTCHI"));
     assert!(name.contains("Name your pet (Enter for Mochi):"));
     assert!(!name.contains("Terminal too small"));
 
@@ -332,109 +330,6 @@ fn tiny_terminals_get_a_resize_message_instead_of_broken_layout() {
     assert!(text.contains("Need at least 50 x 13 cells."));
     assert!(!text.contains("Satiety"));
 }
-
-#[test]
-fn depot_and_battle_screens_render_at_all_sizes() {
-    let (_dir, store) = temp_store();
-    let mut app = loaded_app(&store, &child_game(), 100);
-
-    press(&mut app, KeyCode::Char('d'), 100);
-    assert_eq!(app.mode(), Mode::Depot);
-    let item_name = app
-        .game()
-        .depot()
-        .items()
-        .next()
-        .map(|(_, item)| item.name.clone())
-        .expect("starter item");
-    let canvas = render(&app, 80, 24);
-    let text = screen_text(&canvas);
-    assert!(text.contains("DEPOT"));
-    assert!(text.contains(&item_name));
-    assert!(text.contains("Aura:"));
-    assert!(text.contains("WASD/Arrows Move"));
-    assert!(text.contains("E Wear"));
-    let compact = screen_text(&render(&app, 50, 13));
-    assert!(compact.contains("DEPOT"));
-    assert!(!compact.contains("Terminal too small"));
-    press(&mut app, KeyCode::Esc, 100);
-
-    press(&mut app, KeyCode::Char('b'), 100);
-    assert_eq!(app.mode(), Mode::ConfirmBattle);
-    let confirm = screen_text(&render(&app, 80, 24));
-    assert!(confirm.contains("Enter the Delve?"));
-    assert!(confirm.contains("[Y] Start battle"));
-    press(&mut app, KeyCode::Char('y'), 100);
-    assert_eq!(app.mode(), Mode::Battle);
-
-    let canvas = render(&app, 80, 24);
-    let text = screen_text(&canvas);
-    assert!(text.contains("DELVE"));
-    assert!(text.contains("ATK"));
-    let pixel_cells = pixel_cell_count(&canvas);
-    assert!(pixel_cells > 1_200, "expected a pixel battle map");
-    let compact = screen_text(&render(&app, 50, 13));
-    assert!(compact.contains("DELVE"));
-    assert!(!compact.contains("Terminal too small"));
-
-    // Finishing a run shows the result panel with generated loot.
-    {
-        let battle = app.battle.as_mut().expect("battle");
-        battle.enemies.clear();
-        battle.time = BATTLE_DURATION - 0.05;
-    }
-    app.tick(0.1, 100);
-    assert_eq!(app.battle_loot.len(), 2);
-    let loot_name = app.battle_loot[0].name.clone();
-    let result = screen_text(&render(&app, 80, 24));
-    assert!(result.contains("DELVE VICTORY!"));
-    assert!(result.contains("Found in the Delve:"));
-    assert!(result.contains(&loot_name));
-    let result_compact = screen_text(&render(&app, 50, 13));
-    assert!(result_compact.contains("DELVE VICTORY!"));
-    assert!(!result_compact.contains("Terminal too small"));
-    assert_eq!(app.game().depot().item_count(), 4);
-    assert!(app.game().depot().item_count() <= DEPOT_SLOTS);
-}
-
-#[test]
-fn hearth_scene_previews_worn_gear_on_the_character() {
-    let (_dir, store) = temp_store();
-    let mut plain = child_game();
-    plain.depot = crate::game::Depot::empty();
-    store.save(&plain, 100).expect("save plain");
-    let plain_app = App::new(store.clone(), 100, 1);
-    let plain_canvas = render(&plain_app, 80, 24);
-
-    let mut geared = child_game();
-    geared.depot = crate::game::Depot::starter(77);
-    assert!(geared.depot.worn[0].is_some());
-    assert!(geared.depot.worn[1].is_some());
-    store.save(&geared, 100).expect("save geared");
-    let geared_app = App::new(store.clone(), 100, 1);
-    let geared_canvas = render(&geared_app, 80, 24);
-    assert_ne!(plain_canvas.cells(), geared_canvas.cells());
-}
-
-#[test]
-fn battle_renders_far_into_the_infinite_map() {
-    let (_dir, store) = temp_store();
-    let mut app = loaded_app(&store, &child_game(), 100);
-    press(&mut app, KeyCode::Char('b'), 100);
-    press(&mut app, KeyCode::Char('y'), 100);
-    {
-        let battle = app.battle.as_mut().expect("battle");
-        battle.enemies.clear();
-        battle.player_x = 50_000.0;
-        battle.player_y = -40_000.0;
-    }
-    let text = screen_text(&render(&app, 80, 24));
-    assert!(text.contains("DELVE"));
-    let compact = screen_text(&render(&app, 50, 13));
-    assert!(compact.contains("DELVE"));
-    assert!(!compact.contains("Terminal too small"));
-}
-
 #[test]
 fn studio_screen_shows_3d_view_and_mouse_controls() {
     let (_dir, store) = temp_store();
@@ -442,7 +337,7 @@ fn studio_screen_shows_3d_view_and_mouse_controls() {
     press(&mut app, KeyCode::Char('v'), 100);
     let canvas = render(&app, 80, 24);
     let text = screen_text(&canvas);
-    assert!(text.contains("HATCHWICK · 3D STUDIO"));
+    assert!(text.contains("TERMAGOTCHI · 3D STUDIO"));
     assert!(text.contains("Rotate"));
     assert!(text.contains("Zoom"));
     assert!(text.contains("[V] Back"));
@@ -463,8 +358,8 @@ fn resolution_switch_applies_to_every_2d_scene_and_the_3d_studio() {
     let (_dir, store) = temp_store();
     let mut app = loaded_app(&store, &child_game(), 100);
 
-    let hd = render_with_mode(&app, 80, 24, crate::engine::PixelMode::Quadrant);
-    let half = render_with_mode(&app, 80, 24, crate::engine::PixelMode::HalfBlock);
+    let hd = render_with_mode(&app, 80, 24, termforge::PixelMode::Quadrant);
+    let half = render_with_mode(&app, 80, 24, termforge::PixelMode::HalfBlock);
     let quadrant_only = |canvas: &Canvas| {
         canvas
             .cells()
@@ -490,8 +385,8 @@ fn resolution_switch_applies_to_every_2d_scene_and_the_3d_studio() {
 
     press(&mut app, KeyCode::Char('v'), 100);
     assert_eq!(app.mode(), Mode::Studio);
-    let hd_studio = render_with_mode(&app, 80, 24, crate::engine::PixelMode::Quadrant);
-    let half_studio = render_with_mode(&app, 80, 24, crate::engine::PixelMode::HalfBlock);
+    let hd_studio = render_with_mode(&app, 80, 24, termforge::PixelMode::Quadrant);
+    let half_studio = render_with_mode(&app, 80, 24, termforge::PixelMode::HalfBlock);
     assert!(
         quadrant_only(&hd_studio) > 80,
         "HD Studio should use quadrants"

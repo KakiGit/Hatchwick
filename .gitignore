@@ -2,3 +2,7 @@
 *.bak
 *.tmp
 save.txt
+
+# Local secrets / environment files
+env
+.env

@@ -1,16 +1,17 @@
 [package]
-name = "hatchwick"
+name = "termagotchi"
 version = "0.1.0"
 edition = "2024"
-description = "A cozy pixel-art terminal pet with a 3D Studio and a reusable shell game engine, built with one dependency."
+default-run = "termagotchi"
+description = "A cozy pixel-art terminal pet with a 3D Studio, powered by the Termforge shell game engine."
 license = "MIT"
-repository = "https://github.com/KakiGit/Hatchwick"
+repository = "https://github.com/KakiGit/Termagotchi"
 readme = "README.md"
 keywords = ["game", "terminal", "tui", "virtual-pet", "3d"]
 categories = ["games", "command-line-utilities", "graphics"]
 
 [features]
-# Opt-in deterministic capture used to build assets/hatchwick.gif.
+# Opt-in deterministic capture used to build assets/termagotchi.gif.
 # Not part of the normal game binary.
 demo-recorder = []
 
@@ -20,8 +21,12 @@ path = "src/bin/record_demo.rs"
 required-features = ["demo-recorder"]
 
 [dependencies]
+termforge = { version = "0.1", path = "../termforge" }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 
 [profile.release]
 lto = true
 strip = true
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

@@ -1,6 +1,6 @@
 use crossterm::style::Color;
 
-use crate::engine::PixelMode;
+use termforge::PixelMode;
 
 use super::Canvas;
 
@@ -202,58 +202,6 @@ impl PixelCanvas {
         }
     }
 
-    /// Convert to half-block characters. Only cells inside the destination
-    /// canvas are written.
-    pub fn blit(&self, canvas: &mut Canvas, ox: i32, oy: i32) {
-        let rows = (self.height + 1) / 2;
-        for cell_y in 0..rows {
-            for x in 0..self.width {
-                let top = self.get(x, cell_y * 2).unwrap_or(Rgb::new(0, 0, 0));
-                let bottom = self.get(x, cell_y * 2 + 1).unwrap_or(top);
-                canvas.paint(ox + x, oy + cell_y, '▀', top.color(), bottom.color(), false);
-            }
-        }
-    }
-
-    /// Convert to HD 2x2 quadrant characters using the best two-color
-    /// partition of each 2x2 square.
-    pub fn blit_quadrant(&self, canvas: &mut Canvas, ox: i32, oy: i32) {
-        const GLYPHS: [char; 16] = [
-            ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
-        ];
-        let cols = self.width / 2;
-        let rows = self.height / 2;
-        for cy in 0..rows {
-            for cx in 0..cols {
-                let x = cx * 2;
-                let y = cy * 2;
-                let pixels = [
-                    self.get(x, y).unwrap_or_default(),
-                    self.get(x + 1, y).unwrap_or_default(),
-                    self.get(x, y + 1).unwrap_or_default(),
-                    self.get(x + 1, y + 1).unwrap_or_default(),
-                ];
-                let (mask, fg, bg) = Self::best_partition(pixels);
-                canvas.paint(
-                    ox + cx,
-                    oy + cy,
-                    GLYPHS[mask as usize],
-                    fg.color(),
-                    bg.color(),
-                    false,
-                );
-            }
-        }
-    }
-
-    /// Blit using the active engine resolution mode.
-    pub fn blit_mode(&self, canvas: &mut Canvas, ox: i32, oy: i32, mode: PixelMode) {
-        match mode {
-            PixelMode::HalfBlock => self.blit(canvas, ox, oy),
-            PixelMode::Quadrant => self.blit_quadrant(canvas, ox, oy),
-        }
-    }
-
     /// Monochrome fallback for `NO_COLOR`: quantize each cell's brightness to a
     /// small ASCII ramp so shapes, writing, and motion remain readable.
     pub fn blit_mono(&self, canvas: &mut Canvas, ox: i32, oy: i32) {
@@ -282,55 +230,6 @@ impl PixelCanvas {
                 );
             }
         }
-    }
-
-    fn best_partition(pixels: [Rgb; 4]) -> (u8, Rgb, Rgb) {
-        if pixels.windows(2).all(|pair| pair[0] == pair[1]) {
-            return (15, pixels[0], pixels[0]);
-        }
-        let mut best = (15, pixels[0], pixels[0]);
-        let mut best_error = f64::INFINITY;
-        for mask in 1u8..15 {
-            let mut fg_sum = (0i32, 0i32, 0i32);
-            let mut bg_sum = (0i32, 0i32, 0i32);
-            let mut fg_count = 0i32;
-            let mut bg_count = 0i32;
-            for (index, pixel) in pixels.iter().enumerate() {
-                let target = if mask & (1 << index) != 0 {
-                    fg_count += 1;
-                    &mut fg_sum
-                } else {
-                    bg_count += 1;
-                    &mut bg_sum
-                };
-                target.0 += i32::from(pixel.r);
-                target.1 += i32::from(pixel.g);
-                target.2 += i32::from(pixel.b);
-            }
-            let fg = Rgb::new(
-                (fg_sum.0 / fg_count) as u8,
-                (fg_sum.1 / fg_count) as u8,
-                (fg_sum.2 / fg_count) as u8,
-            );
-            let bg = Rgb::new(
-                (bg_sum.0 / bg_count) as u8,
-                (bg_sum.1 / bg_count) as u8,
-                (bg_sum.2 / bg_count) as u8,
-            );
-            let mut error = 0i32;
-            for (index, pixel) in pixels.iter().enumerate() {
-                let target = if mask & (1 << index) != 0 { fg } else { bg };
-                let dr = i32::from(pixel.r) - i32::from(target.r);
-                let dg = i32::from(pixel.g) - i32::from(target.g);
-                let db = i32::from(pixel.b) - i32::from(target.b);
-                error += dr * dr + dg * dg + db * db;
-            }
-            if f64::from(error) < best_error {
-                best_error = f64::from(error);
-                best = (mask, fg, bg);
-            }
-        }
-        best
     }
 
     fn index(&self, x: i32, y: i32) -> Option<usize> {
@@ -362,19 +261,6 @@ mod tests {
         assert_eq!(pixels.get(0, 3), Some(Rgb::new(255, 255, 255)));
         assert_eq!(pixels.get(0, 2), Some(Rgb::new(0, 0, 0)));
         assert_eq!(pixels.get(10, 10), None);
-    }
-
-    #[test]
-    fn blit_packs_two_pixels_per_cell() {
-        let mut pixels = PixelCanvas::new(2, 2, Rgb::new(0, 0, 0));
-        pixels.set(0, 0, Rgb::new(255, 0, 0));
-        pixels.set(0, 1, Rgb::new(0, 0, 255));
-        let mut canvas = Canvas::new(2, 1);
-        pixels.blit(&mut canvas, 0, 0);
-        let cell = canvas.get(0, 0).unwrap();
-        assert_eq!(cell.ch, '▀');
-        assert_eq!(cell.fg, Color::Rgb { r: 255, g: 0, b: 0 });
-        assert_eq!(cell.bg, Color::Rgb { r: 0, g: 0, b: 255 });
     }
 
     #[test]

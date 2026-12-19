@@ -6,14 +6,14 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::game::{
-    CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, Character, DeathCause, Depot, Game,
-    Species, Stage,
+    CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, Stage,
 };
 use crate::rng::Rng;
 
-const MAGIC: &str = "HATCHWICK";
-const LEGACY_MAGIC: &str = "POCKETPET";
-const VERSION: &str = "1";
+const MAGIC: &str = "TERMAGOTCHI";
+const VERSION: &str = "2";
+const LEGACY_MAGIC: &str = "HATCHWICK";
+const LEGACY_VERSION: &str = "1";
 
 #[derive(Debug)]
 pub struct Saved {
@@ -39,15 +39,31 @@ enum ReadError {
 #[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,
+    legacy_path: Option<PathBuf>,
 }
 
 impl Store {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            legacy_path: None,
+        }
     }
 
     pub fn from_env() -> Self {
-        Self::new(default_path())
+        if let Some(path) = env::var_os("TERMAGOTCHI_SAVE").filter(|v| !v.is_empty()) {
+            return Self::new(path);
+        }
+        if let Some(path) = env::var_os("HATCHWICK_SAVE").filter(|v| !v.is_empty()) {
+            return Self::new(path);
+        }
+        let data_home = data_home();
+        let path = data_home.join("termagotchi").join("save.txt");
+        let legacy = data_home.join("hatchwick").join("save.txt");
+        Self {
+            path,
+            legacy_path: legacy.exists().then_some(legacy),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -57,10 +73,28 @@ impl Store {
     pub fn load(&self) -> LoadOutcome {
         match read_saved(&self.path) {
             Ok(saved) => LoadOutcome::Loaded(saved),
+            Err(ReadError::Missing) => self.load_legacy(),
+            Err(ReadError::Invalid(message)) => LoadOutcome::Corrupt {
+                message,
+                backup: read_saved(&with_suffix(&self.path, ".bak")).ok(),
+            },
+        }
+    }
+
+    fn load_legacy(&self) -> LoadOutcome {
+        let Some(legacy) = &self.legacy_path else {
+            return LoadOutcome::Missing;
+        };
+        match read_saved(legacy) {
+            Ok(saved) => {
+                // Migrate the legacy save into the Termagotchi location.
+                let _ = self.save(&saved.game, saved.saved_at);
+                LoadOutcome::Loaded(saved)
+            }
             Err(ReadError::Missing) => LoadOutcome::Missing,
             Err(ReadError::Invalid(message)) => LoadOutcome::Corrupt {
                 message,
-                backup: read_saved(&self.with_suffix(".bak")).ok(),
+                backup: read_saved(&with_suffix(legacy, ".bak")).ok(),
             },
         }
     }
@@ -70,11 +104,16 @@ impl Store {
             fs::create_dir_all(parent)?;
         }
 
-        let temp = self.with_suffix(".tmp");
-        let backup = self.with_suffix(".bak");
+        let temp = with_suffix(&self.path, ".tmp");
+        let backup = with_suffix(&self.path, ".bak");
         write_synced(&temp, encode(game, saved_at).as_bytes())?;
         self.rotate_backup(&backup)?;
         replace_file(&temp, &self.path)
+    }
+
+    #[cfg(test)]
+    fn with_suffix(&self, suffix: &str) -> PathBuf {
+        with_suffix(&self.path, suffix)
     }
 
     fn rotate_backup(&self, backup: &Path) -> io::Result<()> {
@@ -87,23 +126,10 @@ impl Store {
         fs::copy(&self.path, backup)?;
         Ok(())
     }
-
-    fn with_suffix(&self, suffix: &str) -> PathBuf {
-        let mut name = self.path.as_os_str().to_os_string();
-        name.push(suffix);
-        PathBuf::from(name)
-    }
 }
 
-pub fn default_path() -> PathBuf {
-    if let Some(path) = env::var_os("HATCHWICK_SAVE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(path);
-    }
-    if let Some(path) = env::var_os("POCKET_PET_SAVE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(path);
-    }
-
-    let data_home = env::var_os("XDG_DATA_HOME")
+fn data_home() -> PathBuf {
+    env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
@@ -111,15 +137,17 @@ pub fn default_path() -> PathBuf {
                 .filter(|v| !v.is_empty())
                 .map(|home| PathBuf::from(home).join(".local").join("share"))
         })
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(|| PathBuf::from("."))
+}
 
-    let current = data_home.join("hatchwick").join("save.txt");
-    let legacy = data_home.join("pocket-pet").join("save.txt");
-    if !current.exists() && legacy.exists() {
-        legacy
-    } else {
-        current
-    }
+pub fn default_path() -> PathBuf {
+    Store::from_env().path
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 fn read_saved(path: &Path) -> Result<Saved, ReadError> {
@@ -187,7 +215,6 @@ fn encode(game: &Game, saved_at: u64) -> String {
     add(&mut body, "cd_pet", float(game.cooldowns[CD_PET]));
     add(&mut body, "rng_state", game.rng.state);
     add(&mut body, "hatch_seed", game.hatch_seed);
-    add(&mut body, "depot", game.depot.encode());
 
     let sum = checksum(body.as_bytes());
     format!("{MAGIC} {VERSION} {sum:016x}\n{body}")
@@ -204,14 +231,21 @@ fn decode(text: &str) -> Result<Saved, String> {
 
 fn verify_header(header: &str, body: &str) -> Result<(), String> {
     let mut parts = header.split_whitespace();
-    match parts.next() {
-        Some(MAGIC) | Some(LEGACY_MAGIC) => {}
-        _ => return Err("not a Hatchwick save".to_string()),
-    }
-    match parts.next() {
-        Some(VERSION) => {}
-        Some(other) => return Err(format!("unsupported save version: {other}")),
-        None => return Err("missing save version".to_string()),
+    let magic = parts
+        .next()
+        .ok_or_else(|| "not a Termagotchi save".to_string())?;
+    let version = parts
+        .next()
+        .ok_or_else(|| "not a Termagotchi save".to_string())?;
+    let known_magic = matches!(
+        (magic, version),
+        (MAGIC, VERSION) | (MAGIC, LEGACY_VERSION) | (LEGACY_MAGIC, LEGACY_VERSION)
+    );
+    if !known_magic {
+        if matches!(magic, MAGIC | LEGACY_MAGIC) {
+            return Err(format!("unsupported save version: {version}"));
+        }
+        return Err("not a Termagotchi save".to_string());
     }
     let sum_text = parts.next().ok_or_else(|| "missing checksum".to_string())?;
     if parts.next().is_some() {
@@ -272,15 +306,7 @@ fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
     cooldowns[CD_PET] = parse_f64(get!("cd_pet"), "cd_pet")?;
 
     let rng_state = parse_u64(get!("rng_state"), "rng_state")?;
-    let hatch_seed = match fields.get("hatch_seed") {
-        Some(text) => parse_u64(text, "hatch_seed")?,
-        None => rng_state.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4857_4943_4B57_0001,
-    };
-    let character = Character::generate(hatch_seed);
-    let depot = match fields.get("depot") {
-        Some(text) => Depot::decode(text)?,
-        None => Depot::starter(hatch_seed),
-    };
+    let hatch_seed = parse_u64(get!("hatch_seed"), "hatch_seed")?;
 
     let mut game = Game {
         name,
@@ -306,8 +332,7 @@ fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
         cooldowns,
         rng: Rng::from_state(rng_state),
         hatch_seed,
-        character,
-        depot,
+        palette: 0,
     };
     game.sanitize();
     Ok(Saved {

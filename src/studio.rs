@@ -2,7 +2,7 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use crate::engine::Camera;
+use termforge::Camera;
 
 const DRAG_YAW_SPEED: f32 = 0.035;
 const DRAG_PITCH_SPEED: f32 = 0.028;

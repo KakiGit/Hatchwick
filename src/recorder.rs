@@ -3,21 +3,19 @@
 //! This module is compiled only with the `demo-recorder` feature. It drives the
 //! real [`App`] with scripted keys and a fixed 25 fps clock, renders the real
 //! [`ui::render`] frame at 100x21 cells, and writes the cell stream plus a small
-//! timeline manifest. `tools/record-gif/build_gif.py` turns that into the GIF.
-//! The normal game binary never includes any of this.
+//! timeline manifest. The shared `termrec` package and the storyboard in
+//! `tools/record-gif/build_gif.py` turn that into the GIF. The normal game
+//! binary never includes any of this.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::style::Color;
 
 use crate::app::{App, Mode};
 use crate::game::balance::{ADULT_END, BABY_END, CHILD_END, HATCH_AGE, TEEN_END};
-use crate::game::items::{
-    Appearance, Depot, Item, ItemKind as GearKind, Rarity, StatKind, Stats, Synergy, SynergyTarget,
-};
 use crate::game::{ItemKind, MINI_ROWS, Species, Stage};
 use crate::rng::Rng;
 use crate::store::Store;
@@ -122,34 +120,6 @@ impl Recorder {
         self.press(KeyCode::Char(ch));
     }
 
-    fn key_event(&mut self, code: KeyCode, kind: KeyEventKind) {
-        self.app.handle_key(
-            KeyEvent {
-                code,
-                modifiers: KeyModifiers::NONE,
-                kind,
-                state: KeyEventState::NONE,
-            },
-            self.now(),
-        );
-    }
-
-    fn set_direction(&mut self, code: KeyCode, held: bool) {
-        self.key_event(
-            code,
-            if held {
-                KeyEventKind::Press
-            } else {
-                KeyEventKind::Release
-            },
-        );
-    }
-
-    /// Step simulation without emitting a frame (used to warm up the battle).
-    fn warm(&mut self, dt: f64) {
-        self.app.tick(dt, self.now());
-    }
-
     fn reset_cooldowns(&mut self) {
         self.app.game.cooldowns = [0.0; 4];
     }
@@ -198,8 +168,7 @@ impl Recorder {
     }
 
     fn write_frame(&mut self) -> io::Result<()> {
-        let canvas =
-            ui::render_with_mode(&self.app, COLS, ROWS, crate::engine::PixelMode::HalfBlock);
+        let canvas = ui::render_with_mode(&self.app, COLS, ROWS, termforge::PixelMode::HalfBlock);
         for cell in canvas.cells() {
             self.out.write_all(&(cell.ch as u32).to_le_bytes())?;
             self.out.write_all(&rgb(cell.fg).to_le_bytes())?;
@@ -438,268 +407,6 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
         r.frame,
         r.frame as f64 / f64::from(FPS),
         output_dir.display()
-    );
-    Ok(())
-}
-
-/// Drive the battle auto-pilot: move in a wavering circle and steer away from
-/// the nearest enemy. Returns the desired key states for A/D/W/S.
-fn battle_desired_keys(app: &App, time: f64) -> [bool; 4] {
-    let Some(battle) = app.battle() else {
-        return [false; 4];
-    };
-    let angle = time * 1.55;
-    let mut dx = angle.cos();
-    let mut dy = angle.sin();
-    if let Some(enemy) = battle.enemies.iter().min_by(|a, b| {
-        let da = (a.x - battle.player_x).powi(2) + (a.y - battle.player_y).powi(2);
-        let db = (b.x - battle.player_x).powi(2) + (b.y - battle.player_y).powi(2);
-        da.total_cmp(&db)
-    }) {
-        let ex = battle.player_x - enemy.x;
-        let ey = battle.player_y - enemy.y;
-        let distance = (ex * ex + ey * ey).sqrt().max(0.001);
-        if distance < 17.0 {
-            dx = ex / distance + angle.cos() * 0.35;
-            dy = ey / distance + angle.sin() * 0.35;
-        }
-    }
-    [dx < -0.25, dx > 0.25, dy < -0.25, dy > 0.25]
-}
-
-fn update_battle_keys(r: &mut Recorder, held: &mut [bool; 4], time: f64) {
-    let keys = [
-        KeyCode::Char('a'),
-        KeyCode::Char('d'),
-        KeyCode::Char('w'),
-        KeyCode::Char('s'),
-    ];
-    let desired = battle_desired_keys(&r.app, time);
-    for index in 0..4 {
-        if held[index] != desired[index] {
-            r.set_direction(keys[index], desired[index]);
-            held[index] = desired[index];
-        }
-    }
-}
-
-fn build_demo_depot() -> Depot {
-    let mut depot = Depot::empty();
-    let mut axe = Item::from_parts(31, GearKind::Weapon, Rarity::Legendary);
-    axe.name = "Mythic Axe".to_string();
-    axe.appearance = Appearance {
-        shape: 3,
-        pattern: 1,
-        primary: 1,
-        secondary: 5,
-        accent: 8,
-    };
-    axe.stats = Stats {
-        attack: 5,
-        speed: 2,
-        crit: 25,
-        haste: 20,
-        ..Stats::default()
-    };
-    axe.rate = 0.5;
-    axe.synergy = Synergy {
-        stat: StatKind::Attack,
-        amount: 3,
-        target: SynergyTarget::Weapons,
-    };
-
-    let mut bow = Item::from_parts(47, GearKind::Weapon, Rarity::Epic);
-    bow.name = "Gilded Bow".to_string();
-    bow.appearance = Appearance {
-        shape: 1,
-        pattern: 7,
-        primary: 4,
-        secondary: 9,
-        accent: 1,
-    };
-    bow.stats = Stats {
-        attack: 3,
-        speed: 3,
-        crit: 18,
-        haste: 16,
-        ..Stats::default()
-    };
-    bow.rate = 0.7;
-    bow.synergy = Synergy {
-        stat: StatKind::Crit,
-        amount: 2,
-        target: SynergyTarget::Weapons,
-    };
-
-    let mut lamp = Item::from_parts(59, GearKind::Decor, Rarity::Legendary);
-    lamp.name = "Starlight Lamp".to_string();
-    lamp.appearance = Appearance {
-        shape: 0,
-        pattern: 6,
-        primary: 1,
-        secondary: 8,
-        accent: 2,
-    };
-    lamp.stats = Stats {
-        defense: 4,
-        health: 25,
-        speed: 5,
-        crit: 5,
-        haste: 6,
-        ..Stats::default()
-    };
-    lamp.synergy = Synergy {
-        stat: StatKind::Haste,
-        amount: 3,
-        target: SynergyTarget::All,
-    };
-
-    let mut cushion = Item::from_parts(67, GearKind::Decor, Rarity::Epic);
-    cushion.name = "Velvet Cushion".to_string();
-    cushion.appearance = Appearance {
-        shape: 6,
-        pattern: 2,
-        primary: 15,
-        secondary: 3,
-        accent: 0,
-    };
-    cushion.stats = Stats {
-        defense: 2,
-        health: 15,
-        speed: 8,
-        crit: 5,
-        haste: 5,
-        ..Stats::default()
-    };
-    cushion.synergy = Synergy {
-        stat: StatKind::Speed,
-        amount: 2,
-        target: SynergyTarget::All,
-    };
-
-    depot.slots[0] = Some(axe);
-    depot.slots[1] = Some(lamp);
-    depot.slots[2] = Some(bow);
-    depot.slots[3] = Some(cushion);
-    depot.worn = [Some(0), Some(1), Some(3)];
-    depot
-}
-
-fn prepare_battle_game(app: &mut App) {
-    let g = &mut app.game;
-    g.stage = Stage::Adult;
-    g.species = Species::Spark;
-    g.age = 20.0 * 3600.0;
-    g.satiety = 80.0;
-    g.happiness = 82.0;
-    g.energy = 96.0;
-    g.hygiene = 88.0;
-    g.health = 100.0;
-    g.asleep = false;
-    g.alive = true;
-    g.sick = false;
-    g.death = None;
-    g.depot = build_demo_depot();
-    g.character.stats = Stats {
-        attack: 3,
-        defense: 6,
-        health: 46,
-        speed: 18,
-        crit: 10,
-        haste: 12,
-    };
-}
-
-/// Capture the Delve battle + loot-reveal showcase into `output_dir`.
-pub fn capture_battle(output_dir: &Path) -> io::Result<()> {
-    let mut r = Recorder::new(output_dir)?;
-    prepare_battle_game(&mut r.app);
-    r.press_char('b');
-    if r.app.mode != Mode::ConfirmBattle {
-        return Err(io::Error::other("battle confirmation did not open"));
-    }
-    r.press_char('y');
-    if r.app.mode != Mode::Battle {
-        return Err(io::Error::other("battle did not start"));
-    }
-
-    // Start near the late-game swarm and warm up without recording.
-    if let Some(battle) = r.app.battle.as_mut() {
-        battle.time = 37.0;
-    }
-    let mut held = [false; 4];
-    for step in 0..40 {
-        update_battle_keys(&mut r, &mut held, step as f64 * 0.04);
-        r.warm(1.0 / f64::from(FPS));
-    }
-
-    r.mark("battle");
-    let mut battle_frames = 0usize;
-    let mut prepared_loot = false;
-    while r.app.mode == Mode::Battle && battle_frames < 220 {
-        let finished = r
-            .app
-            .battle
-            .as_ref()
-            .is_some_and(|battle| battle.finished());
-        if finished {
-            break;
-        }
-        let mut battle_time = 0.0;
-        if let Some(battle) = r.app.battle.as_mut() {
-            if !prepared_loot && battle.time_left() <= 0.16 {
-                // Demo script: guarantee the showcase loot roll (Epic + Legendary).
-                battle.kills = 40;
-                battle.hp = battle.max_hp;
-                r.app.game.rng = Rng::from_seed(27);
-                prepared_loot = true;
-            }
-            battle_time = battle.time;
-        }
-        update_battle_keys(&mut r, &mut held, battle_time);
-        r.step(None)?;
-        battle_frames += 1;
-    }
-    for index in 0..4 {
-        if held[index] {
-            let keys = [
-                KeyCode::Char('a'),
-                KeyCode::Char('d'),
-                KeyCode::Char('w'),
-                KeyCode::Char('s'),
-            ];
-            r.set_direction(keys[index], false);
-            held[index] = false;
-        }
-    }
-    if r.app.mode != Mode::Battle
-        || !r
-            .app
-            .battle
-            .as_ref()
-            .is_some_and(|battle| battle.finished())
-    {
-        return Err(io::Error::other(format!(
-            "battle did not finish cleanly after {battle_frames} frames"
-        )));
-    }
-    r.mark("victory");
-    r.run_seconds(0.9)?;
-    r.mark("loot_landed");
-    r.run_seconds(6.6)?;
-    r.mark("end");
-    r.out.flush()?;
-    r.write_manifest(output_dir)?;
-    println!(
-        "captured battle: {} frames ({:.2}s), loot: {}",
-        r.frame,
-        r.frame as f64 / f64::from(FPS),
-        r.app
-            .battle_loot
-            .iter()
-            .map(|item| format!("{} ({})", item.name, item.rarity.label()))
-            .collect::<Vec<_>>()
-            .join(", ")
     );
     Ok(())
 }

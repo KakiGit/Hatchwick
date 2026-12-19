@@ -71,6 +71,8 @@ pub const PLAY_SATIETY_COST: f64 = 5.0;
 pub const PLAY_HAPPINESS_BASE: f64 = 6.0;
 pub const PLAY_HAPPINESS_PER_POINT: f64 = 0.8;
 pub const PLAY_HAPPINESS_CAP: f64 = 32.0;
+/// Extra happiness for each star earned in a finished round.
+pub const PLAY_STAR_BONUS: f64 = 1.5;
 pub const PLAY_BOND: f64 = 2.0;
 pub const PLAY_DISCIPLINE: f64 = 0.5;
 pub const PLAY_WEIGHT_BASE: f64 = 0.1;

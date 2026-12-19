@@ -1,9 +1,11 @@
 pub(crate) mod balance;
+pub mod journal;
 mod minigame;
 
+pub use journal::{Journal, JournalEvent, JournalStats};
 pub use minigame::{
     COLUMNS as MINI_COLUMNS, DURATION as MINI_DURATION, ItemKind, MiniGame, MiniSummary,
-    ROWS as MINI_ROWS,
+    ROWS as MINI_ROWS, rating_for, star_bar,
 };
 
 use crate::rng::Rng;
@@ -577,16 +579,20 @@ impl Game {
         if completed {
             self.energy = (self.energy - PLAY_ENERGY_COST).max(0.0);
             self.satiety = (self.satiety - PLAY_SATIETY_COST).max(0.0);
-            let joy =
-                (PLAY_HAPPINESS_BASE + points * PLAY_HAPPINESS_PER_POINT).min(PLAY_HAPPINESS_CAP);
+            let stars = rating_for(score);
+            let joy = (PLAY_HAPPINESS_BASE + points * PLAY_HAPPINESS_PER_POINT)
+                .min(PLAY_HAPPINESS_CAP)
+                + f64::from(stars) * PLAY_STAR_BONUS;
             self.happiness = (self.happiness + joy).min(100.0);
             self.bond = (self.bond + PLAY_BOND).min(100.0);
             self.discipline = (self.discipline + PLAY_DISCIPLINE).min(100.0);
             self.weight =
                 (self.weight - PLAY_WEIGHT_BASE - points * PLAY_WEIGHT_PER_POINT).max(WEIGHT_MIN);
             self.say(format!(
-                "{} loved the game! Score {}. Happiness is up, energy is down.",
-                self.name, points as i32
+                "{} loved the game! Score {} {}. Happiness is up, energy is down.",
+                self.name,
+                points as i32,
+                star_bar(stars)
             ))
         } else {
             self.energy = (self.energy - PLAY_ABORT_ENERGY_COST).max(0.0);

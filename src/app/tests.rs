@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
+use crate::game::journal::Journal;
 use crate::game::{DeathCause, Species, Stage};
 use crate::store::{LoadOutcome, Saved, Store};
 use termforge::Camera;
@@ -48,6 +49,10 @@ fn type_text(app: &mut App, text: &str, now: u64) {
     for ch in text.chars() {
         press(app, KeyCode::Char(ch), now);
     }
+}
+
+fn save_pet(store: &Store, game: &Game, now: u64) -> std::io::Result<()> {
+    store.save(game, &Journal::new(), now)
 }
 
 fn load(store: &Store) -> Saved {
@@ -133,7 +138,7 @@ fn name_entry_limits_length() {
 #[test]
 fn loading_applies_time_away_and_resaves_the_clock() {
     let (_dir, store) = temp_store();
-    store.save(&Game::new("Mochi", 2, 5), 100).expect("save");
+    save_pet(&store, &Game::new("Mochi", 2, 5), 100).expect("save");
 
     let now = 100 + 3_600;
     let app = App::new(store.clone(), now, 99);
@@ -163,7 +168,7 @@ fn loading_a_dead_pet_opens_the_legacy_screen() {
     old.age = 200_000.0;
     old.alive = false;
     old.death = Some(DeathCause::OldAge);
-    store.save(&old, 100).expect("save");
+    save_pet(&store, &old, 100).expect("save");
 
     let mut app = App::new(store.clone(), 100, 1);
     assert_eq!(app.mode(), Mode::Dead);
@@ -184,8 +189,8 @@ fn loading_a_dead_pet_opens_the_legacy_screen() {
 #[test]
 fn corrupt_save_can_restore_the_backup() {
     let (_dir, store) = temp_store();
-    store.save(&Game::new("First", 1, 1), 10).expect("save");
-    store.save(&Game::new("Second", 2, 2), 20).expect("save");
+    save_pet(&store, &Game::new("First", 1, 1), 10).expect("save");
+    save_pet(&store, &Game::new("Second", 2, 2), 20).expect("save");
     fs::write(store.path(), "garbage").expect("corrupt main");
 
     let now = 25;
@@ -218,8 +223,8 @@ fn corrupt_save_can_restore_the_backup() {
 #[test]
 fn corrupt_save_can_start_a_new_generation() {
     let (_dir, store) = temp_store();
-    store.save(&Game::new("First", 4, 1), 10).expect("save");
-    store.save(&Game::new("Second", 5, 2), 20).expect("save");
+    save_pet(&store, &Game::new("First", 4, 1), 10).expect("save");
+    save_pet(&store, &Game::new("Second", 5, 2), 20).expect("save");
     fs::write(store.path(), "garbage").expect("corrupt main");
 
     let mut app = App::new(store.clone(), 30, 1);
@@ -261,7 +266,7 @@ fn corruption_without_backup_offers_only_a_new_pet_or_quit() {
 #[test]
 fn active_keys_drive_actions_screens_and_quit() {
     let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
+    save_pet(&store, &child_game(), 100).expect("save");
     let now = 100;
     let mut app = App::new(store.clone(), now, 1);
     assert_eq!(app.mode(), Mode::Active);
@@ -305,7 +310,7 @@ fn active_keys_drive_actions_screens_and_quit() {
 #[test]
 fn finishing_the_mini_game_pays_out_and_saves() {
     let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
+    save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
     press(&mut app, KeyCode::Char('3'), 100);
     assert_eq!(app.mode(), Mode::MiniGame);
@@ -317,19 +322,27 @@ fn finishing_the_mini_game_pays_out_and_saves() {
         app.tick(0.25, 100);
     }
 
-    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.mode(), Mode::MiniResult);
     assert!(app.mini().is_none());
+    assert!(app.mini_result.is_some());
     assert!(app.messages().iter().any(|m| m.contains("loved the game")));
     assert!((app.game().energy - 78.0).abs() < 0.001);
     assert!((app.game().satiety - 55.0).abs() < 0.001);
     assert_eq!(app.game().age, 1_800.0);
-    assert_eq!(&load(&store).game, app.game());
+    let saved = load(&store);
+    assert_eq!(&saved.game, app.game());
+    assert_eq!(saved.journal.stats.games_finished, 1);
+    assert!(saved.journal.unlocked_badges() > 0);
+
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert!(app.mini_result.is_none());
 }
 
 #[test]
 fn time_away_closes_modals_and_aborts_a_mini_game() {
     let (_dir, store) = temp_store();
-    store.save(&full_child(), 100).expect("save");
+    save_pet(&store, &full_child(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
     press(&mut app, KeyCode::Char('3'), 100);
     app.tick(0.5, 100);
@@ -355,7 +368,7 @@ fn help_does_not_pause_the_pet_and_death_still_takes_over() {
     let mut game = full_child();
     game.satiety = 0.0;
     game.health = 0.5;
-    store.save(&game, 100).expect("save");
+    save_pet(&store, &game, 100).expect("save");
 
     let mut app = App::new(store.clone(), 100, 1);
     press(&mut app, KeyCode::Char('h'), 100);
@@ -375,7 +388,7 @@ fn help_does_not_pause_the_pet_and_death_still_takes_over() {
 #[test]
 fn autosave_runs_after_thirty_seconds() {
     let (_dir, store) = temp_store();
-    store.save(&full_child(), 100).expect("save");
+    save_pet(&store, &full_child(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
 
     app.tick(AUTOSAVE_SECS, 200);
@@ -401,7 +414,7 @@ fn holding_a_direction_moves_the_mini_basket_until_release() {
     use crossterm::event::{KeyEventKind, KeyEventState};
 
     let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
+    save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
     press(&mut app, KeyCode::Char('3'), 100);
     assert_eq!(app.mode(), Mode::MiniGame);
@@ -431,7 +444,7 @@ fn holding_a_direction_moves_the_mini_basket_until_release() {
 #[test]
 fn legacy_terminals_can_tap_the_mini_basket_once() {
     let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
+    save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
     app.set_reliable_release(false);
     press(&mut app, KeyCode::Char('3'), 100);
@@ -461,10 +474,28 @@ fn mouse(kind: crossterm::event::MouseEventKind, column: u16, row: u16) -> Mouse
     }
 }
 
+fn click_action_slot(app: &mut App, slot: usize, width: u16, height: u16, now: u64) {
+    let skin = app.frame_skin;
+    let (column, row) = (0..height)
+        .flat_map(|row| (0..width).map(move |column| (column, row)))
+        .find(|&(column, row)| crate::ui::action_at(skin, width, height, column, row) == Some(slot))
+        .expect("visible action button");
+    app.handle_mouse(
+        mouse(
+            crossterm::event::MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+        ),
+        width,
+        height,
+        now,
+    );
+}
+
 #[test]
 fn studio_opens_from_hearth_and_mouse_drag_orbits_the_camera() {
     let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
+    save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
     press(&mut app, KeyCode::Char('v'), 100);
     assert_eq!(app.mode(), Mode::Studio);
@@ -519,30 +550,440 @@ fn studio_opens_from_hearth_and_mouse_drag_orbits_the_camera() {
 #[test]
 fn clicking_hearth_action_bars_applies_care_actions() {
     let (_dir, store) = temp_store();
-    store.save(&child_game(), 100).expect("save");
+    save_pet(&store, &child_game(), 100).expect("save");
     let mut app = App::new(store.clone(), 100, 1);
     let before = app.game().satiety;
-    app.handle_mouse(
-        mouse(
-            crossterm::event::MouseEventKind::Down(MouseButton::Left),
-            0,
-            0,
-        ),
-        80,
-        24,
-        100,
-    );
+    click_action_slot(&mut app, 0, 80, 24, 100);
     assert!(app.game().satiety > before);
     let before_bond = app.game().bond;
+    click_action_slot(&mut app, 7, 80, 24, 100);
+    assert!(app.game().bond > before_bond);
+}
+
+#[test]
+fn successful_care_unlocks_a_badge_once_queues_a_toast_and_saves_it() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+
+    press(&mut app, KeyCode::Char('1'), 100);
+    assert_eq!(app.journal.stats.meals, 1);
+    assert!(app.journal.has_stamp("meals", 0));
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.title == "Badge unlocked" && toast.detail.contains("Good Appetite"))
+    );
+    let saved = load(&store);
+    assert_eq!(saved.journal.stats.meals, 1);
+    assert!(saved.journal.has_stamp("meals", 0));
+
+    let toasts_before = app.toasts.len();
+    press(&mut app, KeyCode::Char('1'), 100);
+    assert_eq!(app.journal.stats.meals, 2);
+    assert_eq!(app.journal.earned_tiers("meals"), 1);
+    assert_eq!(app.toasts.len(), toasts_before, "no duplicate unlock toast");
+}
+
+#[test]
+fn blocked_care_does_not_count_as_progress() {
+    let (_dir, store) = temp_store();
+    let mut full = child_game();
+    full.satiety = 100.0;
+    save_pet(&store, &full, 100).expect("save");
+    let mut app = App::new(store, 100, 1);
+
+    press(&mut app, KeyCode::Char('1'), 100);
+    assert_eq!(app.journal.stats.meals, 0);
+    assert!(app.journal.unlocked.is_empty());
+    assert!(app.toasts.is_empty());
+    assert!(
+        app.messages()
+            .back()
+            .is_some_and(|m| m.contains("too full"))
+    );
+}
+
+#[test]
+fn toasts_expire_and_queue_the_next_unlock() {
+    let (_dir, store) = temp_store();
+    let mut game = child_game();
+    game.satiety = 0.5;
+    save_pet(&store, &game, 100).expect("save");
+    let mut app = App::new(store, 100, 1);
+
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('1'), 100);
+    }
+    assert_eq!(app.journal.stats.wishes_done, 1);
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.title == "Wish fulfilled" && toast.detail.contains("Share 3 meals"))
+    );
+    assert!(app.toasts.len() >= 2);
+    let first = app.toasts.front().cloned().expect("toast");
+
+    app.tick(TOAST_SECS + 0.01, 200);
+    assert_ne!(app.toasts.front(), Some(&first));
+    while !app.toasts.is_empty() {
+        app.tick(TOAST_SECS + 0.01, 200);
+        if !app.game.alive {
+            break;
+        }
+    }
+    assert!(app.toasts.is_empty());
+}
+
+#[test]
+fn journal_navigation_and_confirm_overlay_work() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store, 100, 1);
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    assert_eq!(app.mode(), Mode::Journal);
+    assert_eq!(app.journal_view.tab, JournalTab::Badges);
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.badge, 1);
+    press(&mut app, KeyCode::Up, 100);
+    assert_eq!(app.journal_view.badge, 0);
+    press(&mut app, KeyCode::Up, 100);
+    assert_eq!(app.journal_view.badge, BADGES.len() - 1, "selection wraps");
+    press(&mut app, KeyCode::Right, 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Guide);
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.guide, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Album);
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.album, 0, "empty album cannot scroll");
+    press(&mut app, KeyCode::Char('4'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Wishes);
+    press(&mut app, KeyCode::Down, 100);
+    assert_eq!(app.journal_view.wish, 1);
+    press(&mut app, KeyCode::Right, 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Badges, "tabs wrap");
+
+    press(&mut app, KeyCode::Char('q'), 100);
+    assert_eq!(app.mode(), Mode::ConfirmQuit);
+    assert_eq!(app.confirm_return, Mode::Journal);
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.mode(), Mode::Journal);
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.mode(), Mode::Active);
+}
+
+#[test]
+fn journal_wasd_navigation_works() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store, 100, 1);
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('s'), 100);
+    assert_eq!(app.journal_view.badge, 1);
+    press(&mut app, KeyCode::Char('w'), 100);
+    assert_eq!(app.journal_view.badge, 0);
+    press(&mut app, KeyCode::Char('d'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Guide);
+    press(&mut app, KeyCode::Char('s'), 100);
+    assert_eq!(app.journal_view.guide, 1);
+    press(&mut app, KeyCode::Char('w'), 100);
+    assert_eq!(app.journal_view.guide, 0);
+    press(&mut app, KeyCode::Char('a'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Badges);
+    press(&mut app, KeyCode::Char('D'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Guide);
+    press(&mut app, KeyCode::Char('A'), 100);
+    assert_eq!(app.journal_view.tab, JournalTab::Badges);
+}
+
+#[test]
+fn journal_keeps_the_pet_simulating_and_death_still_takes_over() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &full_child(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('j'), 100);
+    app.tick(30.0, 100);
+    assert_eq!(app.mode(), Mode::Journal);
+    assert!(app.game().age > 1_800.0);
+
+    let (_dir2, store2) = temp_store();
+    let mut weak = full_child();
+    weak.satiety = 0.0;
+    weak.health = 0.5;
+    save_pet(&store2, &weak, 100).expect("save");
+    let mut dying = App::new(store2.clone(), 100, 1);
+    press(&mut dying, KeyCode::Char('j'), 100);
+    dying.tick(20.0, 100);
+    assert_eq!(dying.mode(), Mode::Dead);
+    let saved = load(&store2);
+    assert_eq!(saved.game.death, Some(DeathCause::Neglect));
+    assert_eq!(saved.journal.keepsakes.len(), 1);
+    assert_eq!(saved.journal.keepsakes[0].name, "Mochi");
+}
+
+#[test]
+fn death_adds_a_keepsake_and_the_journal_survives_a_new_generation() {
+    let (_dir, store) = temp_store();
+    let mut weak = child_game();
+    weak.satiety = 0.0;
+    weak.health = 0.5;
+    save_pet(&store, &weak, 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('4'), 100);
+    assert_eq!(app.journal.stats.cleans, 1);
+
+    app.tick(20.0, 100);
+    assert_eq!(app.mode(), Mode::Dead);
+    assert_eq!(app.journal.keepsakes.len(), 1);
+    assert_eq!(app.journal.keepsakes[0].generation, 1);
+    assert_eq!(app.journal.keepsakes[0].stage, Stage::Child);
+    assert_eq!(app.journal.keepsakes[0].death, DeathCause::Neglect);
+
+    press(&mut app, KeyCode::Char('n'), 100);
+    assert_eq!(app.mode(), Mode::NameEntry);
+    type_text(&mut app, "Pebble", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.game().generation, 2);
+    assert_eq!(app.game().name, "Pebble");
+    assert_eq!(app.journal.stats.cleans, 1);
+    assert_eq!(app.journal.keepsakes.len(), 1);
+    assert!(app.journal.has_stamp("generations", 0));
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.detail.contains("Family Tree"))
+    );
+    let saved = load(&store);
+    assert_eq!(saved.game.generation, 2);
+    assert_eq!(saved.journal, app.journal);
+}
+
+#[test]
+fn finished_games_show_a_result_card_with_unlock_notes_and_best_score() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    assert_eq!(app.mode(), Mode::MiniGame);
+    let summary = MiniSummary {
+        score: 58,
+        completed: true,
+        fruit: 11,
+        stars: 6,
+        golden: 1,
+        rocks: 0,
+        best_combo: 11,
+    };
+    app.finish_mini(summary, 100);
+
+    assert_eq!(app.mode(), Mode::MiniResult);
+    let result = app.mini_result.as_ref().expect("result card");
+    assert_eq!(result.rating, 2);
+    assert!(result.new_best);
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|note| note.title == "Badge unlocked" && note.detail.contains("High Scorer"))
+    );
+    assert_eq!(saved_best(&store), 58);
+    assert_eq!(app.journal.stats.best_score, 58);
+    assert_eq!(app.journal.stats.clean_games, 1);
+
+    press(&mut app, KeyCode::Char('q'), 100);
+    assert_eq!(app.mode(), Mode::ConfirmQuit);
+    press(&mut app, KeyCode::Char('n'), 100);
+    assert_eq!(app.mode(), Mode::MiniResult);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert!(app.mini_result.is_none());
+
+    press(&mut app, KeyCode::Char('3'), 100);
+    app.finish_mini(
+        MiniSummary {
+            score: 20,
+            completed: true,
+            fruit: 3,
+            stars: 1,
+            golden: 0,
+            rocks: 0,
+            best_combo: 4,
+        },
+        200,
+    );
+    assert!(!app.mini_result.as_ref().expect("result").new_best);
+    assert_eq!(saved_best(&store), 58);
+}
+
+fn saved_best(store: &Store) -> u32 {
+    load(store).journal.stats.best_score
+}
+
+#[test]
+fn time_away_closes_the_journal_and_the_result_card() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('j'), 100);
+    app.tick_away(3_600.0, 3_700);
+    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.game().stage, Stage::Teen);
+
+    let (_dir2, store2) = temp_store();
+    save_pet(&store2, &full_child(), 100).expect("save");
+    let mut app = App::new(store2, 100, 1);
+    press(&mut app, KeyCode::Char('3'), 100);
+    app.finish_mini(
+        MiniSummary {
+            score: 20,
+            completed: true,
+            fruit: 2,
+            stars: 2,
+            golden: 0,
+            rocks: 1,
+            best_combo: 2,
+        },
+        100,
+    );
+    assert_eq!(app.mode(), Mode::MiniResult);
+    app.tick_away(60.0, 160);
+    assert_eq!(app.mode(), Mode::Active);
+    assert!(app.mini_result.is_none());
+}
+
+#[test]
+fn starting_a_new_pet_from_backup_recovery_keeps_the_journal() {
+    let (_dir, store) = temp_store();
+    let game = child_game();
+    let mut journal = Journal::new();
+    for _ in 0..3 {
+        journal.record_care(Action::Clean);
+    }
+    journal.refresh();
+    store.save(&game, &journal, 10).expect("save with journal");
+    save_pet(&store, &Game::new("Next", 2, 2), 20).expect("second save");
+    fs::write(store.path(), "garbage").expect("corrupt main");
+
+    let mut app = App::new(store.clone(), 30, 1);
+    assert_eq!(app.mode(), Mode::Recover);
+    press(&mut app, KeyCode::Char('n'), 30);
+    assert_eq!(app.mode(), Mode::NameEntry);
+    assert_eq!(app.name_generation, 2);
+    type_text(&mut app, "Pip", 30);
+    press(&mut app, KeyCode::Enter, 30);
+    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.journal.stats.cleans, 3);
+    assert!(app.journal.has_stamp("cleans", 0));
+    let saved = load(&store);
+    assert_eq!(saved.journal.stats.cleans, 3);
+    assert_eq!(saved.game.generation, 2);
+}
+
+#[test]
+fn loading_a_saved_journal_keeps_progress_without_spamming_toasts() {
+    let (_dir, store) = temp_store();
+    let mut journal = Journal::new();
+    journal.record_care(Action::Meal);
+    journal.record_care(Action::Treat);
+    journal.record_play(&MiniSummary {
+        score: 50,
+        completed: true,
+        fruit: 10,
+        stars: 5,
+        golden: 1,
+        rocks: 1,
+        best_combo: 9,
+    });
+    journal.reach_generation(3);
+    journal.xp = 140;
+    journal.refresh();
+    let game = child_game();
+    store.save(&game, &journal, 100).expect("save");
+
+    let app = App::new(store, 100, 1);
+    assert_eq!(app.mode(), Mode::Active);
+    assert_eq!(app.journal, journal);
+    assert!(app.toasts.is_empty());
+    assert!(app.messages().is_empty());
+    assert_eq!(app.journal.stats.generations, 3);
+    assert_eq!(app.journal.best_score(), 50);
+}
+
+#[test]
+fn next_generation_keeps_the_journal() {
+    let (_dir, store) = temp_store();
+    let mut journal = Journal::new();
+    journal.record_care(Action::Clean);
+    journal.refresh();
+    store
+        .save(&child_game(), &journal, 100)
+        .expect("save with journal");
+    let mut app = App::new(store.clone(), 100, 1);
+    app.game.age = 1_800.0;
+    app.game.alive = false;
+    app.game.death = Some(DeathCause::OldAge);
+    app.mode = Mode::Dead;
+    press(&mut app, KeyCode::Char('n'), 100);
+    type_text(&mut app, "Clover", 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.journal.stats.cleans, 1);
+    assert!(app.journal.has_stamp("cleans", 0));
+    assert!(load(&store).journal.has_stamp("cleans", 0));
+}
+
+#[test]
+fn style_picker_previews_cancels_commits_and_survives_reload() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    assert_eq!(app.frame_skin, SkinId::Meadow);
+
+    press(&mut app, KeyCode::Char('t'), 100);
+    assert!(app.style_picker_open());
+    press(&mut app, KeyCode::Char('3'), 100);
+    assert_eq!(app.frame_skin, SkinId::Sky);
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.frame_skin, SkinId::Meadow);
+    assert!(!app.style_picker_open());
+
+    press(&mut app, KeyCode::Char('t'), 100);
+    press(&mut app, KeyCode::Char('3'), 100);
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.frame_skin, SkinId::Sky);
+    assert!(!app.style_picker_open());
+    assert_eq!(load(&store).game.name, "Mochi");
+
+    let restored = App::new(store, 100, 1);
+    assert_eq!(restored.frame_skin, SkinId::Sky);
+}
+
+#[test]
+fn clicking_a_style_row_selects_and_commits_it() {
+    let (_dir, store) = temp_store();
+    save_pet(&store, &child_game(), 100).expect("save");
+    let mut app = App::new(store.clone(), 100, 1);
+    press(&mut app, KeyCode::Char('t'), 100);
+    let (column, row) = (0..24)
+        .flat_map(|row| (0..80).map(move |column| (column, row)))
+        .find(|&(column, row)| {
+            crate::ui::style_picker_skin_at(80, 24, column, row) == Some(SkinId::Frameless)
+        })
+        .expect("frameless row");
     app.handle_mouse(
         mouse(
             crossterm::event::MouseEventKind::Down(MouseButton::Left),
-            79,
-            22,
+            column,
+            row,
         ),
         80,
         24,
         100,
     );
-    assert!(app.game().bond > before_bond);
+    assert_eq!(app.frame_skin, SkinId::Frameless);
+    assert!(!app.style_picker_open());
+    assert_eq!(App::new(store, 100, 1).frame_skin, SkinId::Frameless);
 }

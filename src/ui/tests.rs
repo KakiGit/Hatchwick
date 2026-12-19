@@ -70,8 +70,12 @@ fn child_game() -> Game {
     game
 }
 
+fn save_pet(store: &Store, game: &Game, now: u64) -> std::io::Result<()> {
+    store.save(game, &crate::game::Journal::new(), now)
+}
+
 fn loaded_app(store: &Store, game: &Game, now: u64) -> App {
-    store.save(game, now).expect("save");
+    save_pet(store, game, now).expect("save");
     App::new(store.clone(), now, 1)
 }
 
@@ -98,15 +102,18 @@ fn main_screen_shows_pixel_scene_symbol_bars_and_controls() {
     assert!(text.contains("✦ Mochi · Child"));
     assert!(text.contains("● ● ● ○ ○ ○"));
     assert!(text.contains("Gen 1"));
-    assert!(text.contains("1 ▲ Meal"));
-    assert!(text.contains("8 ♥ Pet"));
-    assert!(text.contains("[H] Help"));
-    assert!(text.contains("[Q] Quit"));
+    assert!(text.contains("TERMAGOTCHI"));
+    assert!(text.contains("Meal"));
+    assert!(text.contains("Pet"));
+    assert!(text.contains("Help"));
+    assert!(text.contains("Journal"));
+    assert!(text.contains("Studio"));
+    assert!(text.contains("Quit"));
     assert!(text.contains("Hi! I'm glad you're here!"));
 
     // The main screen is a half-block pixel-art scene, not a numeric dashboard.
     let pixel_cells = pixel_cell_count(&canvas);
-    assert!(pixel_cells > 1_200, "expected a full pixel scene");
+    assert!(pixel_cells > 1_000, "expected a full pixel scene");
     assert!(!text.contains("Satiety"));
     assert!(!text.contains("Discipline"));
     assert!(!text.contains("Weight"));
@@ -143,10 +150,14 @@ fn help_screen_lists_care_life_and_saving_rules() {
     let text = screen_text(&canvas);
 
     assert!(text.contains("HOW TO PLAY"));
+    assert!(text.contains("FIELD NOTES"));
     assert!(text.contains("CARE"));
     assert!(text.contains("LIFE"));
     assert!(text.contains("SAVES"));
-    assert!(text.contains("Press H, Esc or Enter to return."));
+    assert!(text.contains("Autosave on every action."));
+    assert!(text.contains("S save · Q quit · Esc back"));
+    assert!(text.contains("No streaks to lose. Wishes wait for you."));
+    assert!(text.contains("Close"));
 }
 
 #[test]
@@ -156,8 +167,10 @@ fn help_screen_fits_the_minimum_terminal() {
     press(&mut app, KeyCode::Char('h'), 100);
     let text = screen_text(&render(&app, MIN_WIDTH as u16, MIN_HEIGHT as u16));
 
-    assert!(text.contains("SAVES"));
-    assert!(text.contains("Press H, Esc or Enter to return."));
+    assert!(text.contains("CARE"));
+    assert!(text.contains("LIFE"));
+    assert!(text.contains("S save"));
+    assert!(text.contains("Close"));
     assert!(!text.contains("Terminal too small"));
 }
 
@@ -171,7 +184,7 @@ fn confirm_dialog_draws_over_the_current_screen() {
     assert!(text.contains("Quit Termagotchi?"));
     assert!(text.contains("Your progress will be saved."));
     assert!(text.contains("[Y] Save and quit"));
-    assert!(text.contains("1 ▲ Meal"));
+    assert!(text.contains("Meal"));
 }
 
 #[test]
@@ -185,9 +198,11 @@ fn mini_game_screen_shows_pixel_field_hud_and_help() {
     assert!(text.contains("CATCH THE STARS"));
     assert!(text.contains("Score 0"));
     assert!(text.contains("Time 18.0s"));
-    assert!(text.contains("A / D or arrow keys to move"));
+    assert!(text.contains("Move"));
+    assert!(text.contains("Stop"));
     assert!(text.contains("Fruit +2"));
     assert!(text.contains("Star +4"));
+    assert!(text.contains("Gold +8"));
     assert!(text.contains("Rock -3"));
     let pixel_cells = pixel_cell_count(&canvas);
     assert!(pixel_cells > 1_200, "expected a pixel mini-game scene");
@@ -215,8 +230,8 @@ fn dead_screen_shows_a_life_summary_and_next_generation() {
 #[test]
 fn recover_screen_offers_a_backup_when_one_exists() {
     let (_dir, store) = temp_store();
-    store.save(&Game::new("First", 1, 1), 10).expect("save");
-    store.save(&Game::new("Second", 2, 2), 20).expect("save");
+    save_pet(&store, &Game::new("First", 1, 1), 10).expect("save");
+    save_pet(&store, &Game::new("Second", 2, 2), 20).expect("save");
     fs::write(store.path(), "garbage").expect("corrupt main");
 
     let app = App::new(store, 30, 1);
@@ -252,17 +267,18 @@ fn compact_main_layout_puts_four_actions_on_top_and_bottom() {
     assert_eq!(canvas.cells().len(), 50 * 13);
     assert!(!text.contains("Terminal too small"));
     let top = lines[0];
-    assert!(top.contains("1 ▲ Meal"));
-    assert!(top.contains("2 ★ Treat"));
-    assert!(top.contains("3 ♪ Play"));
-    assert!(top.contains("4 ✿ Clean"));
+    assert!(top.contains("Meal"));
+    assert!(top.contains("Treat"));
+    assert!(top.contains("Play"));
+    assert!(top.contains("Clean"));
     assert!(!top.contains("Sleep"));
     let bottom = lines[12];
-    assert!(bottom.contains("5 ☾ Sleep"));
-    assert!(bottom.contains("6 + Med"));
-    assert!(bottom.contains("7 ↑ Train"));
-    assert!(bottom.contains("8 ♥ Pet"));
+    assert!(bottom.contains("Sleep"));
+    assert!(bottom.contains("Med"));
+    assert!(bottom.contains("Train"));
+    assert!(bottom.contains("Pet"));
     assert!(!bottom.contains("Meal"));
+    assert!(text.contains("✦"));
     assert!(text.contains("Mochi"));
     let pixel_cells = pixel_cell_count(&canvas);
     assert!(pixel_cells > 450, "expected the compact pixel scene");
@@ -282,15 +298,17 @@ fn compact_screens_all_render_at_the_minimum_size() {
     press(&mut active, KeyCode::Char('h'), 100);
     let help = screen_text(&render(&active, 50, 13));
     assert!(help.contains("CARE"));
-    assert!(help.contains("SAVES"));
-    assert!(help.contains("Press H, Esc or Enter to return."));
+    assert!(help.contains("LIFE"));
+    assert!(help.contains("Spark · Dewdrop · Pebble · S save"));
+    assert!(help.contains("Close"));
     press(&mut active, KeyCode::Esc, 100);
 
     press(&mut active, KeyCode::Char('3'), 100);
     let mini = screen_text(&render(&active, 50, 13));
-    assert!(mini.contains("CATCH THE STARS"));
-    assert!(mini.contains("Score 0"));
-    assert!(mini.contains("Fruit +2"));
+    assert!(mini.contains("STARS"));
+    assert!(mini.contains("0 pts"));
+    assert!(mini.contains("●+2"));
+    assert!(mini.contains("✧+8"));
     assert!(mini.contains("A/D Move"));
     press(&mut active, KeyCode::Esc, 100);
 
@@ -314,6 +332,9 @@ fn compact_status_bar_temporarily_shows_the_latest_message() {
     let mut app = loaded_app(&store, &child_game(), 100);
     press(&mut app, KeyCode::Char('1'), 100);
     let message = app.messages().back().cloned().expect("action message");
+    let with_toast = screen_text(&render(&app, 50, 13));
+    assert!(with_toast.contains("Badge unlocked"));
+    app.tick(3.1, 100);
     let text = screen_text(&render(&app, 50, 13));
     assert!(text.contains(&message));
 }
@@ -379,7 +400,7 @@ fn resolution_switch_applies_to_every_2d_scene_and_the_3d_studio() {
         "HD main scene should use quadrants"
     );
     assert!(
-        half_blocks(&half) > 1_200,
+        half_blocks(&half) > 1_000,
         "half-block main scene should render"
     );
 
@@ -395,4 +416,555 @@ fn resolution_switch_applies_to_every_2d_scene_and_the_3d_studio() {
         half_blocks(&half_studio) > 1_200,
         "half-block Studio should render"
     );
+}
+
+#[test]
+fn journal_screen_shows_badges_progress_and_tabs() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    app.toasts.clear();
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+    assert!(text.contains("POCKET JOURNAL"));
+    assert!(text.contains("Hearth Lv"));
+    assert!(text.contains("Badges"));
+    assert!(text.contains("Guide"));
+    assert!(text.contains("Album"));
+    assert!(text.contains("Good Appetite"));
+    assert!(text.contains("CARE"));
+    assert!(text.contains("Share a meal with your"));
+    assert!(text.contains("companion."));
+    assert!(text.contains("Next ★ at 25"));
+    assert!(text.contains("CARE · 1 OF 3 EARNED"));
+    assert!(text.contains("Select"));
+    assert!(text.contains("Close"));
+
+    press(&mut app, KeyCode::Char('2'), 100);
+    let guide = screen_text(&render(&app, 80, 24));
+    assert!(guide.contains("FIELD GUIDE"));
+    assert!(guide.contains("Classic Dewdrop"));
+    assert!(guide.contains("Not yet discovered"));
+    assert!(guide.contains("0/18 found"));
+
+    press(&mut app, KeyCode::Char('3'), 100);
+    let album = screen_text(&render(&app, 80, 24));
+    assert!(album.contains("KEEPSAKE ALBUM"));
+    assert!(album.contains("No keepsakes yet"));
+    assert!(album.contains("A little light stays with you."));
+
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.mode(), Mode::Active);
+}
+
+#[test]
+fn journal_shows_a_discovered_look_and_a_remembered_companion() {
+    use crate::game::journal::look_index;
+    use crate::game::{Action, Event, Journal};
+
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    let mut journal = Journal::new();
+    let mut adult = child_game();
+    adult.stage = Stage::Adult;
+    adult.species = Species::Spark;
+    adult.age = 20_000.0;
+    adult.palette = 3;
+    journal.record_event(&Event::Evolved(Stage::Adult), &adult);
+    journal.record_event(&Event::Evolved(Stage::Elder), &adult);
+    let mut old = Game::new("Pebble", 2, 9);
+    old.stage = Stage::Elder;
+    old.species = Species::Dewdrop;
+    old.palette = 2;
+    old.alive = false;
+    old.death = Some(DeathCause::OldAge);
+    old.age = 172_800.0;
+    journal.record_event(&Event::Died(DeathCause::OldAge), &old);
+    for _ in 0..3 {
+        journal.record_care(Action::Clean);
+    }
+    journal.refresh();
+    app.journal = journal;
+    app.toasts.clear();
+    app.messages.clear();
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('2'), 100);
+    app.journal_view.guide = look_index(Species::Spark, 3).expect("look");
+    let guide = screen_text(&render(&app, 80, 24));
+    assert!(guide.contains("Lilac Spark"));
+    assert!(guide.contains("Discovered"));
+    assert!(guide.contains("A lovely look for your album."));
+    assert!(guide.contains("1/18 found"));
+    assert!(guide.contains("FIELD GUIDE · LOOK 10 OF 18"));
+
+    press(&mut app, KeyCode::Char('3'), 100);
+    let album = screen_text(&render(&app, 80, 24));
+    assert!(album.contains("KEEPSAKE ALBUM · 1 OF 1"));
+    assert!(album.contains("Pebble"));
+    assert!(album.contains("Gen 2 · Mint Dewdrop"));
+    assert!(album.contains("Lived 2d 00h and reached the"));
+    assert!(album.contains("Elder stage."));
+    assert!(album.contains("Cause: Old age"));
+    assert!(album.contains("REMEMBERED"));
+    assert!(album.contains("G2"));
+}
+
+#[test]
+fn journal_fits_the_compact_terminal_for_every_tab() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+    for (key, expected) in [
+        ('1', "Share a meal with your"),
+        ('2', "Locked"),
+        ('3', "No keepsakes yet"),
+    ] {
+        press(&mut app, KeyCode::Char(key), 100);
+        let text = screen_text(&render(&app, 50, 13));
+        assert!(text.contains("JOURNAL"));
+        assert!(text.contains("Hearth Lv"));
+        assert!(text.contains(expected), "{text}");
+        assert!(text.contains("Select"));
+        assert!(text.contains("Close"));
+        assert!(!text.contains("Terminal too small"));
+    }
+}
+
+#[test]
+fn journal_wishes_show_progress_rewards_and_gentle_copy() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.record_care(crate::game::Action::Meal);
+    app.journal.refresh();
+    app.toasts.clear();
+
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Down, 100);
+    let text = screen_text(&render(&app, 80, 24));
+    assert!(text.contains("LITTLE WISHES"));
+    assert!(text.contains("Share 3 meals"));
+    assert!(text.contains("2/3"));
+    assert!(text.contains("Share 3 meals with your"));
+    assert!(text.contains("companion."));
+    assert!(text.contains("+15 XP when complete"));
+    assert!(text.contains("No timers, no streaks."));
+    assert!(text.contains("wait for you."));
+    assert!(text.contains("Wish 2 of 3"));
+    assert!(text.contains("Wishes"));
+    assert!(text.contains("1-4"));
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("Catch 5 stars"));
+    assert!(compact.contains("Share 3 meals"));
+    assert!(compact.contains("2/3"));
+    assert!(compact.contains("No timers. Wishes wait for you."));
+    assert!(compact.contains("+15 XP"));
+    assert!(!compact.contains("Terminal too small"));
+}
+
+#[test]
+fn journal_highlight_follows_the_selected_row() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('4'), 100);
+    press(&mut app, KeyCode::Down, 100);
+    let text = screen_text(&render(&app, 80, 24));
+    let cursor_line: String = text
+        .lines()
+        .skip(5)
+        .map(|line| line.chars().collect::<Vec<_>>())
+        .find(|chars| chars.get(4) == Some(&'✦'))
+        .expect("selected row cursor")
+        .iter()
+        .take(34)
+        .collect();
+    assert!(cursor_line.contains("Share 3 meals"), "{cursor_line}");
+}
+
+#[test]
+fn active_toast_shows_a_badge_unlock_without_blocking_care() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('1'), 100);
+    let text = screen_text(&render(&app, 80, 24));
+    assert!(text.contains("Badge unlocked · Good Appetite ★☆☆"));
+    assert!(text.contains("Journal"));
+    assert!(text.contains("Meal"));
+    assert!(text.contains("Sleep"));
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("Badge unlocked"));
+    assert!(compact.contains("Good Appetite"));
+    assert!(compact.contains("Meal"));
+    assert!(compact.contains("Pet"));
+    assert!(!compact.contains("Terminal too small"));
+}
+
+#[test]
+fn mini_hud_adds_combo_rating_best_and_golden_legend() {
+    use crate::game::MiniSummary;
+    use crate::game::journal::Journal;
+
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    let mut journal = Journal::new();
+    journal.record_play(&MiniSummary {
+        score: 58,
+        completed: true,
+        fruit: 11,
+        stars: 6,
+        golden: 1,
+        rocks: 2,
+        best_combo: 11,
+    });
+    journal.refresh();
+    app.journal = journal;
+    press(&mut app, KeyCode::Char('3'), 100);
+    let mini = app.mini.as_mut().expect("mini");
+    mini.score = 52;
+    mini.combo = 6;
+    mini.best_combo = 9;
+
+    let text = screen_text(&render(&app, 80, 24));
+    assert!(text.contains("CATCH THE STARS"));
+    assert!(text.contains("x6"));
+    assert!(text.contains("★★☆"));
+    assert!(text.contains("Best 58"));
+    assert!(text.contains("Score 52"));
+    assert!(text.contains("Gold +8"));
+    assert!(text.contains("Star +4"));
+    assert!(text.contains("Move"));
+    assert!(text.contains("Stop"));
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("STARS"));
+    assert!(compact.contains("x6"));
+    assert!(compact.contains("Best 58"));
+    assert!(compact.contains("✧+8"));
+    assert!(compact.contains("A/D Move"));
+    assert!(!compact.contains("Terminal too small"));
+}
+
+#[test]
+fn result_card_shows_score_stars_notes_and_keeps_working_when_compact() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('3'), 100);
+    for _ in 0..100 {
+        if app.mode() != Mode::MiniGame {
+            break;
+        }
+        app.tick(0.25, 100);
+    }
+    assert_eq!(app.mode(), Mode::MiniResult);
+
+    let canvas = render(&app, 80, 24);
+    let text = screen_text(&canvas);
+    assert!(text.contains("TIME'S UP"));
+    assert!(text.contains("points"));
+    assert!(text.contains("Fruit "));
+    assert!(text.contains("Personal best"));
+    assert!(text.contains("Badge unlocked"));
+    assert!(
+        text.contains("Wish fulfilled") || text.contains("more in the Journal"),
+        "{text}"
+    );
+    assert!(text.contains("Continue"));
+    assert!(text.contains("Quit"));
+    assert!(
+        pixel_cell_count(&canvas) > 100,
+        "result keeps the night meadow behind it"
+    );
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("TIME'S UP"));
+    assert!(compact.contains("points"));
+    assert!(compact.contains("Continue"));
+    assert!(compact.contains("Best "));
+    assert!(!compact.contains("Terminal too small"));
+
+    press(&mut app, KeyCode::Enter, 100);
+    assert_eq!(app.mode(), Mode::Active);
+    assert!(app.mini_result.is_none());
+}
+
+#[test]
+fn confirm_dialog_draws_over_the_journal() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+    press(&mut app, KeyCode::Char('q'), 100);
+    let text = screen_text(&render(&app, 80, 24));
+    assert!(text.contains("Quit Termagotchi?"));
+    assert!(text.contains("POCKET JOURNAL"));
+    press(&mut app, KeyCode::Char('n'), 100);
+    assert_eq!(app.mode(), Mode::Journal);
+}
+
+#[test]
+fn result_card_summarizes_extra_notes_instead_of_overflowing() {
+    use crate::app::{ResultView, Toast};
+    use crate::game::MiniSummary;
+
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.mode = Mode::MiniResult;
+    app.mini_result = Some(ResultView {
+        summary: MiniSummary {
+            score: 86,
+            completed: true,
+            fruit: 14,
+            stars: 9,
+            golden: 2,
+            rocks: 0,
+            best_combo: 21,
+        },
+        rating: 3,
+        new_best: true,
+        notes: (0..5)
+            .map(|index| Toast {
+                icon: "★",
+                title: format!("Badge unlocked {index}"),
+                detail: "Test note ★☆☆".to_string(),
+            })
+            .collect(),
+        field: MiniGame::new(),
+    });
+
+    let full = screen_text(&render(&app, 80, 24));
+    assert!(full.contains("TIME'S UP"));
+    assert!(full.contains("★ ★ ★"));
+    assert!(full.contains("NEW BEST"));
+    assert!(full.contains("+2 more in the Journal"));
+    assert!(!full.contains("Terminal too small"));
+
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("TIME'S UP"));
+    assert!(compact.contains("+3 more in the Journal"));
+    assert!(!compact.contains("Terminal too small"));
+
+    let narrow_full = screen_text(&render(&app, 72, 20));
+    assert!(narrow_full.contains("TIME'S UP"));
+    assert!(narrow_full.contains("more in the Journal"));
+    assert!(!narrow_full.contains("Terminal too small"));
+}
+
+#[test]
+fn journal_renders_at_the_full_layout_threshold() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+    for key in ['1', '2', '3', '4'] {
+        press(&mut app, KeyCode::Char(key), 100);
+        let text = screen_text(&render(&app, 72, 20));
+        assert!(text.contains("POCKET JOURNAL"), "{text}");
+        assert!(text.contains("Badges"), "{text}");
+        assert!(text.contains("Jump"), "{text}");
+        assert!(text.contains("Close"), "{text}");
+        assert!(!text.contains("Terminal too small"));
+    }
+}
+
+#[test]
+fn meadow_shell_is_the_default_and_blends_the_actions_into_the_frame() {
+    let (_dir, store) = temp_store();
+    let app = loaded_app(&store, &child_game(), 100);
+    let text = screen_text(&render(&app, 80, 24));
+
+    assert_eq!(app.frame_skin(), SkinId::Meadow);
+    assert!(text.contains("TERMAGOTCHI"), "{text}");
+    assert!(text.contains("✦ Mochi · Child"));
+    assert!(text.contains("▗1"), "{text}");
+    assert!(text.contains("Meal"));
+    assert!(text.contains("Pet"));
+    assert!(text.contains("Style"));
+    assert!(text.contains("♥") && text.contains("★"));
+}
+
+#[test]
+fn style_picker_previews_sky_and_can_be_cancelled_or_kept() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+
+    press(&mut app, KeyCode::Char('t'), 100);
+    let picker = screen_text(&render(&app, 80, 24));
+    assert!(picker.contains("SHELL STYLE"));
+    assert!(picker.contains("Berry Pop"));
+    assert!(picker.contains("Sky Scout"));
+    assert!(picker.contains("Frameless"));
+    assert!(picker.contains("Enter Keep"));
+
+    press(&mut app, KeyCode::Char('3'), 100);
+    assert_eq!(app.frame_skin(), SkinId::Sky);
+    let preview = screen_text(&render(&app, 80, 24));
+    assert!(preview.contains("SHELL STYLE"));
+    press(&mut app, KeyCode::Esc, 100);
+    assert_eq!(app.frame_skin(), SkinId::Meadow);
+
+    press(&mut app, KeyCode::Char('t'), 100);
+    press(&mut app, KeyCode::Char('3'), 100);
+    press(&mut app, KeyCode::Enter, 100);
+    let sky = screen_text(&render(&app, 80, 24));
+    assert!(sky.contains("▗1"));
+    assert!(!sky.contains("SHELL STYLE"));
+    assert_eq!(App::new(store, 100, 1).frame_skin(), SkinId::Sky);
+}
+
+#[test]
+fn frameless_style_restores_the_clean_action_rails() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('t'), 100);
+    press(&mut app, KeyCode::Char('6'), 100);
+    press(&mut app, KeyCode::Enter, 100);
+    let text = screen_text(&render(&app, 80, 24));
+    assert_eq!(app.frame_skin(), SkinId::Frameless);
+    assert!(!text.contains("╭─1"), "{text}");
+    assert!(text.contains("▲ Meal"));
+    assert!(text.contains("Help"));
+    assert!(text.contains("Journal"));
+    assert!(pixel_cell_count(&render(&app, 80, 24)) > 1_200);
+}
+
+#[test]
+fn journal_gets_shell_chrome_on_large_terminals_and_themed_pages_below_that() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    press(&mut app, KeyCode::Char('t'), 100);
+    press(&mut app, KeyCode::Char('3'), 100);
+    press(&mut app, KeyCode::Enter, 100);
+    press(&mut app, KeyCode::Char('j'), 100);
+
+    let medium = screen_text(&render(&app, 80, 24));
+    assert!(medium.contains("POCKET JOURNAL"));
+    assert!(medium.contains("Badges"));
+    assert!(!medium.contains("Sky Scout"), "{medium}");
+
+    let large = screen_text(&render(&app, 100, 28));
+    assert!(large.contains("Sky Scout"), "{large}");
+    assert_eq!(large.matches("POCKET JOURNAL").count(), 1, "{large}");
+    assert!(!large.contains("Pocket Journal"), "{large}");
+    assert!(
+        large.contains("Select") && large.contains("Close"),
+        "{large}"
+    );
+    for key in ['1', '2', '3', '4'] {
+        press(&mut app, KeyCode::Char(key), 100);
+        let text = screen_text(&render(&app, 100, 28));
+        assert_eq!(text.matches("POCKET JOURNAL").count(), 1, "{text}");
+        assert!(text.contains("Close"), "{text}");
+    }
+}
+
+#[test]
+fn compact_terminals_stay_unframed_and_the_picker_still_fits() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    let compact = screen_text(&render(&app, 50, 13));
+    assert!(compact.contains("Meal"));
+    assert!(compact.contains("Sleep"));
+    assert!(!compact.contains("SHELL STYLE"));
+
+    press(&mut app, KeyCode::Char('t'), 100);
+    let picker = screen_text(&render(&app, 50, 13));
+    assert!(picker.contains("SHELL STYLE"));
+    assert!(picker.contains("Berry Pop"));
+    assert!(picker.contains("Meadow Mint"));
+    assert!(picker.contains("Honey Sun"));
+    assert!(picker.contains("Twilight Plum"));
+    assert!(picker.contains("Frameless"));
+}
+
+#[test]
+fn frameless_action_numbers_use_clean_light_keycaps() {
+    let (_dir, store) = temp_store();
+    let mut app = loaded_app(&store, &child_game(), 100);
+    app.frame_skin = SkinId::Frameless;
+    let canvas = render(&app, 80, 24);
+    let mut number_cells = 0;
+    for x in 0..80 {
+        let cell = canvas.get(x, 0).expect("top rail cell");
+        if ('1'..='4').contains(&cell.ch) {
+            number_cells += 1;
+            assert_eq!(
+                cell.bg,
+                crossterm::style::Color::Rgb {
+                    r: 0xFF,
+                    g: 0xF7,
+                    b: 0xE8
+                },
+                "number badge should be the light keycap"
+            );
+        }
+    }
+    assert_eq!(number_cells, 4);
+}
+
+#[test]
+fn every_skin_renders_main_and_every_journal_tab_across_layout_tiers() {
+    let (_dir, store) = temp_store();
+    for skin in SkinId::ALL {
+        for (width, height) in [(50, 13), (64, 18), (72, 20), (80, 24), (100, 28), (120, 36)] {
+            let mut app = loaded_app(&store, &child_game(), 100);
+            app.frame_skin = skin;
+            let main = screen_text(&render(&app, width, height));
+            assert!(
+                !main.contains("Terminal too small"),
+                "{skin:?} {width}x{height}"
+            );
+            assert!(main.contains("Meal"), "{skin:?} {width}x{height}");
+
+            press(&mut app, KeyCode::Char('j'), 100);
+            for key in ['1', '2', '3', '4'] {
+                press(&mut app, KeyCode::Char(key), 100);
+                let text = screen_text(&render(&app, width, height));
+                assert!(
+                    !text.contains("Terminal too small"),
+                    "{skin:?} {width}x{height}"
+                );
+                assert!(text.contains("Close"), "{skin:?} {width}x{height}\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn shell_panels_have_patterned_fabric_and_multicolour_pixel_stickers() {
+    let (_dir, store) = temp_store();
+    for skin in [
+        SkinId::Berry,
+        SkinId::Sky,
+        SkinId::Meadow,
+        SkinId::Honey,
+        SkinId::Twilight,
+    ] {
+        let mut app = loaded_app(&store, &child_game(), 100);
+        app.frame_skin = skin;
+        let canvas = render(&app, 80, 24);
+        let mut colors = std::collections::HashSet::new();
+        for y in 3..22 {
+            for x in 1..7 {
+                if let Some(crossterm::style::Color::Rgb { r, g, b }) =
+                    canvas.get(x, y).map(|cell| cell.bg)
+                {
+                    colors.insert((r, g, b));
+                }
+            }
+        }
+        assert!(
+            colors.len() >= 8,
+            "{skin:?} panel should contain patterned fabric and pixel-art colours, got {}",
+            colors.len()
+        );
+        let text = screen_text(&canvas);
+        assert!(text.contains("TERMAGOTCHI"), "{skin:?}");
+        assert!(text.contains("Meal") && text.contains("Pet"), "{skin:?}");
+    }
 }

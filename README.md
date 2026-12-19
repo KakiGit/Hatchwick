@@ -1,6 +1,6 @@
 <h1 align="center">✦ Termagotchi</h1>
 
-<p align="center"><em>A cozy pixel-art companion that lives in your terminal — hatch an egg, raise it through six life stages, keep it happy, and play Catch the Stars.</em></p>
+<p align="center"><em>A cozy pixel-art companion that lives in your terminal — hatch an egg, raise it through six life stages, fill a Pocket Journal of badges and keepsakes, and play Catch the Stars.</em></p>
 
 <p align="center">
   <a href="https://github.com/KakiGit/Termagotchi/actions/workflows/ci.yml"><img src="https://github.com/KakiGit/Termagotchi/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
@@ -13,6 +13,11 @@
 <p align="center">
   <img src="assets/termagotchi.gif" alt="Termagotchi demo: Mochi hatches and grows from Egg to Elder, plays Catch the Stars, and sleeps under the stars in the terminal." width="1000">
 </p>
+
+<p align="center">
+  <img src="assets/shells-journal.gif" alt="Termagotchi shells cycling through Meadow Mint, Berry Pop, Sky Scout, Honey Sun, Twilight Plum and Frameless, then unfolding the Pocket Journal directly inside the shell." width="1000">
+</p>
+<p align="center"><em>Six shells and the Pocket Journal, recorded from the real app.</em></p>
 
 > **Hatch** a new companion. Raise it through six life stages over about 48 hours. Feed it, play with it, keep it clean and well-rested — right inside your terminal, powered by [Termforge](https://github.com/KakiGit/termforge).
 
@@ -30,11 +35,31 @@
 | --- | --- |
 | 🥚 **A pet that grows with you** | Egg → Baby → Child → Teen → Adult → Elder over ~48 real hours. Every hatch rolls its own name, palette, and personality. |
 | 🍓 **Care that feels alive** | Feed, treat, play, clean, sleep, heal, train, and pet. Needs show through expressions, thought bubbles, particles, weather-like ambience, and a living pixel meadow — not a spreadsheet. |
-| 🎮 **Catch the Stars** | An 18-second pixel mini-game with a gliding basket, fruit, stars, and rocks. |
+| 🖼️ **Switchable shells** | **Meadow Mint** is the default green shell; press `T` to preview Berry Pop, Sky Scout, Honey Sun, Twilight Plum, or Frameless too. Patterned shell panels and pixel-art stickers frame the meadow, rounded keys are built into the lower deck, and the Pocket Journal unfolds directly on the shell screen with its tabs in the header and its controls in the lower lip. Your choice is remembered separately from the pet save. |
+| 🎮 **Catch the Stars** | An 18-second pixel mini-game with a gliding basket, fruit, stars, rare Golden Stars, combo bonuses, 1–3 star ratings, and a proper result card. |
+| 📖 **A Pocket Journal** | Permanent progress across generations: 60 badge tiers, a Hearth Level, an 18-look Field Guide, a Keepsake Album, and three gentle Little Wishes. No streaks, timers, or FOMO. |
 | 🕰️ **Forgiving offline time** | Needs decay at half speed while you are away (capped at 8h); age keeps moving. Large gaps and laptop suspends get the same gentle policy with a “Welcome back” summary. |
 | 🐣 **Three adult forms** | Training and care mistakes decide whether your pet becomes a **Spark**, **Dewdrop**, or **Pebble** — each with its own palette and adult/elder art. |
 | 💾 **Crash-safe saves** | Versioned checksummed text saves, atomic writes, backup recovery, and automatic migration from legacy pre-rename saves. |
 | 🪶 **Tiny and fast** | Written in Rust 2024 with original pixel art, powered by [Termforge](https://github.com/KakiGit/termforge) and `crossterm` — just two direct crates. |
+
+---
+
+## 📖 Meet the Pocket Journal
+
+Press `J` anywhere on the meadow. The Journal opens inside whichever shell you chose: its four tabs settle into the shell header, the Hearth Level and badge counts sit at the top of the screen, and two paper pages open directly underneath. The pet keeps living while you browse, and everything is saved with your companion and carried across generations.
+
+<p align="center">
+  <img src="assets/journal-preview.png" alt="The Pocket Journal open inside the Meadow Mint shell: tabs in the header, Hearth Level and counters above two paper pages of badges." width="1000">
+</p>
+
+- **Badges:** 20 badge families across Care, Play, Growth, and Legacy, each with three tiers (60 in all). Locked badges show exactly how far along you are and what the next tier needs. Unlocks appear as a quiet gold ribbon over the scene, queue politely, and never interrupt a mini-game.
+- **Hearth Level:** lifetime XP from successful care, finished games, evolutions, new looks, completed wishes, and badge tiers. It is a cozy title and progress bar in the Journal header — cosmetic prestige only, never a stat advantage.
+- **Field Guide:** 18 look cards — three adult forms × six meadow tints. A look is discovered when a companion reaches Adult. Locked cards show their name and goal; discovered cards show their colour and a note.
+- **Keepsake Album:** remembers your last 12 companions with name, generation, look, lifespan, and cause. The newest card appears first.
+- **Little Wishes:** three small, non-expiring goals at a time, such as “Catch 5 stars” or “Share 3 meals.” Complete one, earn XP, and a fresh wish takes its place. No timers, no daily reset, no punishment for ignoring them.
+
+Some badges celebrate care (Good Appetite, Bubble Buddy, Gentle Hands), play (Star Collector, Combo Crescendo, High Scorer, Lucky Star), growth (First Hatch, Perfect Childhood, Three of a Kind, Look Collector, Family Tree), and legacy (Golden Years, Keeper of Days).
 
 ---
 
@@ -88,13 +113,17 @@ termagotchi [--save <PATH>]
 | `6` | **Medicine** — treats illness; serious illness needs two doses |
 | `7` | **Train** — raises discipline (Child or older) |
 | `8` | **Pet** — raises bond and a little happiness |
+| `J` | Open / close the **Pocket Journal** |
 | `W` `A` `S` `D` / arrows | Catch the Stars: move basket |
+| `Enter` / click | Continue after a Catch the Stars result card |
+| `1`–`4` / `Tab` / arrows | Journal: jump tabs, switch tabs, and select entries (or click the result card) |
+| `T` | Open the Shell Style picker — preview Meadow Mint, Berry Pop, Sky Scout, Honey Sun, Twilight Plum, or Frameless (`1`–`6` jump directly) |
 | `H` / `?` | Help |
 | `S` | Save now |
 | `Q` | Quit confirmation (`Y` saves and quits, `N` goes back) |
 | `Ctrl-C` | Open quit confirmation |
-| `Esc` | Abort mini-game, close help, cancel a prompt |
-| **Mouse click** | Main screen: click care actions |
+| `Esc` | Abort mini-game, close help / Journal / result card, cancel a prompt |
+| **Mouse click** | Main screen: click care actions; result card: continue |
 | `F3` | Toggle engine debug overlay (FPS, frame stages, input latency, backend, resolution) |
 
 All blocked actions explain themselves in the hint line.
@@ -111,10 +140,10 @@ All blocked actions explain themselves in the hint line.
 - **Care mistakes:** every 45 seconds with a critical need (very low satiety, happiness, hygiene, or untreated illness) adds a mistake.
 - **Adult forms:** **Spark** (discipline 55+), **Dewdrop** (two or fewer care mistakes), or **Pebble** (everything else), each with its own palette and adult/elder art.
 - **Death & legacy:** a pet can die from neglect or peacefully of old age at 48 hours. The moonlit death screen summarizes its life; `N` starts the next generation with a fresh egg.
-- **Mini-game:** *Catch the Stars* lasts 18 seconds. Gliding basket, fruit (+2), stars (+4), rocks (−3), catch flashes, and smooth steering. Finishing pays happiness, bond, discipline, weight loss, and energy/satiety costs; aborting gives a smaller reward.
+- **Mini-game:** *Catch the Stars* lasts 18 seconds. Glide the basket to catch fruit (+2), stars (+4), and rare Golden Stars (+8), while dodging rocks (−3). Clean catches build a combo: every 5 catches adds +1 bonus point (up to +2), and a rock resets it. The HUD shows the live 1–3 star rating, combo, personal best, time, and score, and the last six seconds gently speed up. Finishing shows a result card with stars, catches, best combo, new best, and any badges or wishes earned. Finishing pays happiness (with a small bonus per star), bond, discipline, weight loss, and energy/satiety costs; aborting gives a smaller reward.
 - **Time away:** needs decay at half speed for up to 8h, then pause; age always advances. Neglect cannot kill you while away, but old age still can. Large gaps like laptop suspend use the same policy and show a “Welcome back” summary.
 
-Core balance constants live in [`src/game/balance.rs`](src/game/balance.rs); mini-game constants live in [`src/game/minigame.rs`](src/game/minigame.rs).
+Core balance constants live in [`src/game/balance.rs`](src/game/balance.rs); mini-game constants live in [`src/game/minigame.rs`](src/game/minigame.rs); badges, wishes, looks, and Hearth Level tuning live in [`src/game/journal.rs`](src/game/journal.rs).
 
 ---
 
@@ -130,12 +159,12 @@ The save path is chosen in this order:
 
 If no Termagotchi save exists yet, a save from the previous app name is loaded and migrated automatically. A legacy save-path environment override is still honoured when present.
 
-Saves happen after every care action, mini-game, on quit, and every 30 seconds while a living pet is active.
+Saves happen after every care action, mini-game, on quit, and every 30 seconds while a living pet is active. The current pet and the Pocket Journal are stored together, so backups and recovery restore both.
 
-- **Format:** versioned text (`TERMAGOTCHI 2 <checksum>`), explicit `key=value` fields, hex-encoded name, 64-bit FNV-1a checksum — no serializer dependency.
+- **Format:** versioned text (`TERMAGOTCHI 3 <checksum>`), explicit `key=value` fields, hex-encoded name, 64-bit FNV-1a checksum — no serializer dependency. Journal progress uses `j_` prefix fields, stable badge and wish tokens, and compact keepsake records.
 - **Atomic writes:** write + sync `save.txt.tmp`, copy the previous valid save to `save.txt.bak`, rename the temp file over the main save.
-- **Recovery:** if the main file is unreadable, a recovery screen offers the backup, a new pet, or quitting without writing. A corrupt main file is never copied over a good backup.
-- **Legacy saves:** version-1 saves from before the rename load cleanly; retired fields are ignored.
+- **Recovery:** if the main file is unreadable, a recovery screen offers the backup, a new pet, or quitting without writing. A corrupt main file is never copied over a good backup. Starting a new pet from backup recovery keeps the backup’s Journal.
+- **Legacy saves:** version-2 saves and version-1 saves from before the rename load cleanly; retired fields are ignored. A pre-Journal save gets a Journal seeded quietly from the current pet (generation, adult look, hatch, and keepsake if applicable) without a burst of unlock toasts.
 - Unknown fields are ignored for forward compatibility; newer format versions are refused and left untouched.
 
 ---
@@ -158,11 +187,14 @@ src/clock.rs             compatibility re-exports of Termforge timing helpers
 src/rng.rs               small seeded xorshift PRNG
 src/app.rs               game ShellGame implementation: screens, input, saves
 src/game/                pure pet rules: needs, life stages, Catch the Stars
+src/game/journal.rs      badges, Hearth Level, Field Guide, keepsakes, Little Wishes
 src/store.rs             save codec, checksums, atomic writes, recovery, migration
 src/ui/                  symbol bars, pixel scenes, sprites, pixel helpers
-src/recorder.rs          opt-in deterministic demo capture for the README GIF
+src/ui/journal.rs        Pocket Journal tabs and detail pages
+src/ui/result.rs         Catch the Stars result card
+src/recorder.rs          opt-in deterministic captures for the README GIFs
 assets/                  README GIF and social preview
-tools/record-gif/        Termagotchi lifecycle storyboard; rendering/encoding via termrec
+tools/record-gif/        Termagotchi GIF storyboards; rendering/encoding via termrec
 .github/FUNDING.yml      GitHub Sponsors button configuration
 .github/workflows/       CI and cross-platform release workflows
 ```
@@ -184,6 +216,11 @@ python3 -m pip install -e ../termrec
 cargo run --release --features demo-recorder --bin record-demo -- target/demo-frames
 python3 tools/record-gif/build_gif.py            # writes assets/termagotchi.gif (1000 × 420)
 python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
+
+# Shell styles + Journal showcase -> assets/shells-journal.gif
+cargo run --release --features demo-recorder --bin record-styles -- target/style-frames
+python3 tools/record-gif/build_styles_gif.py            # writes assets/shells-journal.gif (1000 × 626)
+python3 tools/record-gif/build_styles_gif.py --preview  # QA frames only, no encode
 ```
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.

@@ -1,4 +1,6 @@
-use super::minigame::{COLUMNS, DURATION, Item, ItemKind, ROWS};
+use super::minigame::{
+    COLUMNS, DURATION, Item, ItemKind, RATING_ONE, RATING_THREE, RATING_TWO, ROWS,
+};
 use super::*;
 
 fn game_at(stage: Stage, age: f64) -> Game {
@@ -486,4 +488,104 @@ fn aborting_keeps_the_current_score() {
     let summary = game.abort();
     assert_eq!(summary.score, 9);
     assert!(!summary.completed);
+}
+
+#[test]
+fn combo_builds_bonus_points_and_a_rock_resets_it() {
+    let mut rng = Rng::from_seed(3);
+    let mut game = MiniGame::new();
+    let catches = [
+        ItemKind::Fruit,
+        ItemKind::Fruit,
+        ItemKind::Fruit,
+        ItemKind::Fruit,
+        ItemKind::Star,
+        ItemKind::Fruit,
+        ItemKind::Rock,
+        ItemKind::Golden,
+    ];
+    for (index, kind) in catches.into_iter().enumerate() {
+        game.items.push(Item {
+            col: game.player,
+            y: ROWS - 0.01,
+            kind,
+        });
+        game.tick(0.05, &mut rng);
+        if index == 5 {
+            assert_eq!(game.score, 16);
+            assert_eq!(game.combo, 6);
+            assert_eq!(game.best_combo, 6);
+        }
+    }
+    assert_eq!(game.score, 21);
+    assert_eq!(game.combo, 1);
+    assert_eq!(game.best_combo, 6);
+    assert_eq!(game.fruit, 5);
+    assert_eq!(game.stars, 1);
+    assert_eq!(game.golden, 1);
+    assert_eq!(game.rocks, 1);
+}
+
+#[test]
+fn golden_stars_are_worth_eight_points() {
+    assert_eq!(ItemKind::Golden.value(), 8);
+    assert_eq!(ItemKind::Fruit.value(), 2);
+    assert_eq!(ItemKind::Star.value(), 4);
+    assert_eq!(ItemKind::Rock.value(), -3);
+    assert!(ItemKind::Golden.is_catchable());
+    assert!(!ItemKind::Rock.is_catchable());
+}
+
+#[test]
+fn star_ratings_follow_score_thresholds_and_need_a_finished_round() {
+    assert_eq!(rating_for(RATING_ONE - 1), 0);
+    assert_eq!(rating_for(RATING_ONE), 1);
+    assert_eq!(rating_for(RATING_TWO), 2);
+    assert_eq!(rating_for(RATING_THREE), 3);
+    assert_eq!(star_bar(0), "☆☆☆");
+    assert_eq!(star_bar(2), "★★☆");
+    assert_eq!(star_bar(3), "★★★");
+
+    let mut game = MiniGame::new();
+    game.score = RATING_THREE;
+    let mut summary = game.abort();
+    assert_eq!(summary.rating(), 0, "aborted rounds earn no stars");
+    summary.completed = true;
+    assert_eq!(summary.rating(), 3);
+}
+
+#[test]
+fn a_finished_summary_keeps_its_counts() {
+    let mut rng = Rng::from_seed(11);
+    let mut game = MiniGame::new();
+    let summary = loop {
+        if let Some(summary) = game.tick(0.25, &mut rng) {
+            break summary;
+        }
+    };
+    assert!(summary.completed);
+    assert_eq!(summary.rating(), rating_for(summary.score));
+    assert_eq!(summary.score, game.score);
+    assert_eq!(summary.fruit, game.fruit);
+    assert_eq!(summary.stars, game.stars);
+    assert_eq!(summary.golden, game.golden);
+    assert_eq!(summary.rocks, game.rocks);
+    assert_eq!(summary.best_combo, game.best_combo);
+    assert!(summary.best_combo <= summary.fruit + summary.stars + summary.golden);
+}
+
+#[test]
+fn star_rating_adds_happiness_above_the_base_play_cap() {
+    let mut game = healthy_child();
+    game.happiness = 0.0;
+    game.finish_play(RATING_THREE, true);
+    approx(game.happiness, PLAY_HAPPINESS_CAP + 3.0 * PLAY_STAR_BONUS);
+
+    let mut no_stars = healthy_child();
+    no_stars.happiness = 0.0;
+    no_stars.finish_play(RATING_ONE - 1, true);
+    approx(
+        no_stars.happiness,
+        PLAY_HAPPINESS_BASE + f64::from(RATING_ONE - 1) * PLAY_HAPPINESS_PER_POINT,
+    );
 }

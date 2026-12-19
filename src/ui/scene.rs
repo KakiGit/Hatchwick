@@ -1,12 +1,13 @@
 use std::f64::consts::{PI, TAU};
 
 use crate::app::{Effect, EffectKind};
+use crate::assets::AssetId;
 use crate::game::{Game, ItemKind, MINI_COLUMNS, MINI_ROWS, MiniGame, Stage};
 use termforge::EngineGraphics;
 
-use super::Canvas;
 use super::pixel::{PixelCanvas, Rgb, hash2};
 use super::sprites::{PetSprite, sprite_for};
+use super::{Canvas, blit_cells};
 
 const HEART: Rgb = Rgb::hex(0xFF7FA8);
 const HEART_LIGHT: Rgb = Rgb::hex(0xFFB7D5);
@@ -160,7 +161,47 @@ pub(crate) fn draw_scene(
     color: bool,
     reduce_motion: bool,
 ) {
-    let cell_w = canvas.width();
+    let width = canvas.width();
+    draw_scene_in(
+        canvas,
+        graphics,
+        0,
+        scene_top,
+        width,
+        scene_rows,
+        game,
+        anim,
+        night,
+        effect,
+        bubble,
+        color,
+        reduce_motion,
+    );
+}
+
+/// Draw the scene into an arbitrary cell rectangle, keeping overlays on the
+/// target canvas. Used by the handheld shell to place the meadow in its screen.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_scene_in(
+    canvas: &mut Canvas,
+    graphics: &mut EngineGraphics,
+    area_x: i32,
+    area_y: i32,
+    area_w: i32,
+    area_h: i32,
+    game: &Game,
+    anim: f64,
+    night: f64,
+    effect: Option<Effect>,
+    bubble: Option<&str>,
+    color: bool,
+    reduce_motion: bool,
+) {
+    if area_w < 1 || area_h < 1 {
+        return;
+    }
+    let cell_w = area_w;
+    let scene_rows = area_h;
     let mode = graphics.mode();
     let colors = Colors::mix(night);
     let mut pixels = PixelCanvas::for_cells(mode, cell_w, scene_rows.max(1), colors.sky_top);
@@ -228,17 +269,19 @@ pub(crate) fn draw_scene(
         );
     }
 
+    let mut surface = Canvas::new(cell_w as u16, scene_rows as u16);
     if color {
         graphics.render_2d(cell_w, scene_rows.max(1), &pixels.to_rgba());
-        graphics.blit(canvas, 0, scene_top);
+        graphics.blit(&mut surface, 0, 0);
     } else {
-        pixels.blit_mono(canvas, 0, scene_top);
+        pixels.blit_mono(&mut surface, 0, 0);
     }
+    blit_cells(canvas, &surface, area_x, area_y);
 
     if let Some(text) = bubble {
         // Only float a bubble when there is clear sky above the pet.
         if pet.base_top.max(0) / 2 >= 5 {
-            draw_bubble(canvas, scene_top, cell_w, pet, text);
+            draw_bubble_at(canvas, area_x, area_y, cell_w, pet, text);
         }
     }
 }
@@ -330,13 +373,7 @@ fn draw_celestial(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, night: f
 }
 
 fn draw_clouds(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, ambient_t: f64, night: f64) {
-    const CLOUD: [&str; 5] = [
-        "....XXXX.....",
-        "..XXXXXXXX...",
-        ".XXXXXXXXXXX.",
-        "XXXXXXXXXXXXX",
-        "..sssssssss..",
-    ];
+    let cloud = AssetId::Cloud.rows();
     let width = pixels.width();
     let hx = pixels.horizontal_scale();
     let s = sky.scale;
@@ -349,7 +386,7 @@ fn draw_clouds(pixels: &mut PixelCanvas, colors: &Colors, sky: &Sky, ambient_t: 
         let speed = (1.3 + index as f64 * 0.35) * f64::from(s * hx);
         let x = ((base + (ambient_t * speed) as i32).rem_euclid(span.max(1))) - cell_w;
         let y = ((sky.horizon as f64 * (0.18 + index as f64 * 0.11)) as i32).max(2);
-        for (row, line) in CLOUD.iter().enumerate() {
+        for (row, line) in cloud.iter().enumerate() {
             for (col, ch) in line.chars().enumerate() {
                 let color = match ch {
                     'X' => colors.cloud,
@@ -1044,10 +1081,10 @@ fn draw_effect(
 }
 
 fn draw_heart(pixels: &mut PixelCanvas, cx: i32, cy: i32, scale: i32, color: Rgb) {
-    const MASK: [&str; 4] = [".X.X.", "XXXXX", ".XXX.", "..X.."];
+    let mask = AssetId::Heart.rows();
     let hx = pixels.horizontal_scale();
     let width = scale * hx;
-    for (row, line) in MASK.iter().enumerate() {
+    for (row, line) in mask.iter().enumerate() {
         for (col, ch) in line.chars().enumerate() {
             if ch == 'X' {
                 pixels.fill_rect(
@@ -1118,7 +1155,14 @@ fn wrap_text(text: &str, width: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
-fn draw_bubble(canvas: &mut Canvas, scene_top: i32, width: i32, pet: Metrics, text: &str) {
+fn draw_bubble_at(
+    canvas: &mut Canvas,
+    offset_x: i32,
+    scene_top: i32,
+    width: i32,
+    pet: Metrics,
+    text: &str,
+) {
     let max_inner = (width - 8).clamp(16, 42) as usize;
     let lines = wrap_text(text, max_inner, 2);
     if lines.is_empty() {
@@ -1136,7 +1180,7 @@ fn draw_bubble(canvas: &mut Canvas, scene_top: i32, width: i32, pet: Metrics, te
     let top_rel = (pet_top_rel - lines.len() as i32 - 3).max(1);
     let bottom_rel = top_rel + bubble_h - 1;
     let tail_rel = bottom_rel + 1;
-    let x = ((width - bubble_w) / 2).max(1);
+    let x = offset_x + ((width - bubble_w) / 2).max(1);
     let y = scene_top + top_rel;
 
     let paper = PAPER.color();
@@ -1262,6 +1306,9 @@ pub(crate) fn draw_minigame_scene(
         let trail = item_color(item.kind);
         pixels.blend_rect(px, py - 2 * scale, hscale, 1, trail, 0.35);
         pixels.blend_rect(px, py - 4 * scale, hscale, 1, trail, 0.18);
+        if item.kind == ItemKind::Golden {
+            pixels.sparkle(px + 3 * scale * hscale, py - 3 * scale, GOLD, scale, 0.8);
+        }
         draw_mini_item(&mut pixels, item.kind, px, py, scale);
     }
 
@@ -1282,6 +1329,7 @@ pub(crate) fn draw_minigame_scene(
             let burst = match kind {
                 ItemKind::Fruit => MINT,
                 ItemKind::Star => GOLD,
+                ItemKind::Golden => Rgb::hex(0xFFE58A),
                 ItemKind::Rock => Rgb::hex(0xFF8FA8),
             };
             let cx = basket_x;
@@ -1313,18 +1361,16 @@ fn item_color(kind: ItemKind) -> Rgb {
     match kind {
         ItemKind::Fruit => Rgb::hex(0xFF7FA8),
         ItemKind::Star => Rgb::hex(0xFFD86B),
+        ItemKind::Golden => Rgb::hex(0xFFF1A8),
         ItemKind::Rock => Rgb::hex(0x9AA0B8),
     }
 }
 
 fn draw_mini_item(pixels: &mut PixelCanvas, kind: ItemKind, cx: i32, cy: i32, scale: i32) {
-    const FRUIT: [&str; 5] = ["..g..", ".rrr.", "rrwrr", "rrrrr", ".rdd."];
-    const STAR: [&str; 5] = ["..y..", ".yyy.", "yywyy", ".yhy.", ".y.y."];
-    const ROCK: [&str; 5] = [".ggg.", "ggwgg", "ggggg", "gddgg", ".ddd."];
-    let mask: &[&str] = match kind {
-        ItemKind::Fruit => &FRUIT,
-        ItemKind::Star => &STAR,
-        ItemKind::Rock => &ROCK,
+    let mask = match kind {
+        ItemKind::Fruit => AssetId::Fruit.rows(),
+        ItemKind::Star | ItemKind::Golden => AssetId::Star.rows(),
+        ItemKind::Rock => AssetId::Rock.rows(),
     };
     let hscale = pixels.horizontal_scale();
     let left = cx - 2 * scale * hscale;
@@ -1339,6 +1385,9 @@ fn draw_mini_item(pixels: &mut PixelCanvas, kind: ItemKind, cx: i32, cy: i32, sc
                 (ItemKind::Star, 'y') => Rgb::hex(0xFFD86B),
                 (ItemKind::Star, 'w') => Rgb::hex(0xFFF6D8),
                 (ItemKind::Star, 'h') => Rgb::hex(0xFFF6D8),
+                (ItemKind::Golden, 'y') => Rgb::hex(0xFFC94D),
+                (ItemKind::Golden, 'w') => Rgb::hex(0xFFFFE8),
+                (ItemKind::Golden, 'h') => Rgb::hex(0xFFE58A),
                 (ItemKind::Rock, 'g') => Rgb::hex(0x9AA0B8),
                 (ItemKind::Rock, 'w') => Rgb::hex(0xD8DEEE),
                 (ItemKind::Rock, 'd') => Rgb::hex(0x6E7594),
@@ -1356,17 +1405,10 @@ fn draw_mini_item(pixels: &mut PixelCanvas, kind: ItemKind, cx: i32, cy: i32, sc
 }
 
 fn draw_basket(pixels: &mut PixelCanvas, cx: i32, top: i32, scale: i32) {
-    const BASKET: [&str; 6] = [
-        "...www...",
-        "..wbbbw..",
-        ".wbbbbbg.",
-        "wbbbbbbgg",
-        "wwwwwwwww",
-        ".w.w.w.w.",
-    ];
+    let basket = AssetId::Basket.rows();
     let hscale = pixels.horizontal_scale();
     let left = cx - 4 * scale * hscale;
-    for (row, line) in BASKET.iter().enumerate() {
+    for (row, line) in basket.iter().enumerate() {
         for (col, ch) in line.chars().enumerate() {
             let color = match ch {
                 'w' => Rgb::hex(0xFFEED6),

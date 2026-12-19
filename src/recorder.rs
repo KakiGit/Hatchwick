@@ -16,10 +16,10 @@ use crossterm::style::Color;
 
 use crate::app::{App, Mode};
 use crate::game::balance::{ADULT_END, BABY_END, CHILD_END, HATCH_AGE, TEEN_END};
-use crate::game::{ItemKind, MINI_ROWS, Species, Stage};
+use crate::game::{Action, ItemKind, MINI_ROWS, Species, Stage};
 use crate::rng::Rng;
 use crate::store::Store;
-use crate::ui;
+use crate::ui::{self, SkinId};
 
 pub const FPS: u32 = 25;
 pub const COLS: u16 = 100;
@@ -28,6 +28,12 @@ pub const COLS: u16 = 100;
 pub const ROWS: u16 = 21;
 pub const CELL_W: u32 = 10;
 pub const CELL_H: u32 = 20;
+
+/// The shell-showcase capture is taller so the Journal pages and patterned
+/// side panels have room to breathe.
+pub const STYLE_FPS: u32 = 20;
+pub const STYLE_COLS: u16 = 100;
+pub const STYLE_ROWS: u16 = 28;
 
 const START_NOW: u64 = 1_750_000_000;
 const MINI_SEED: u64 = 1;
@@ -45,31 +51,54 @@ struct Recorder {
     frame: usize,
     out: BufWriter<File>,
     marks: Vec<Mark>,
+    fps: u32,
+    cols: u16,
+    rows: u16,
 }
 
 impl Recorder {
-    fn new(output_dir: &Path) -> io::Result<Self> {
+    fn scaffold(
+        output_dir: &Path,
+        cols: u16,
+        rows: u16,
+        fps: u32,
+        save_name: &str,
+    ) -> io::Result<Self> {
         fs::create_dir_all(output_dir)?;
-        let save = output_dir.join("recording-save.txt");
+        let save = output_dir.join(save_name);
         for path in [
             save.clone(),
             with_suffix(&save, ".bak"),
             with_suffix(&save, ".tmp"),
+            with_suffix(&save, ".ui"),
         ] {
             let _ = fs::remove_file(path);
         }
+        let app = App::new(Store::new(save), START_NOW, 1);
+        let out = BufWriter::new(File::create(output_dir.join("frames.bin"))?);
+        Ok(Self {
+            app,
+            frame: 0,
+            out,
+            marks: Vec::new(),
+            fps,
+            cols,
+            rows,
+        })
+    }
 
-        let mut app = App::new(Store::new(save), START_NOW, 1);
+    fn new(output_dir: &Path) -> io::Result<Self> {
+        let mut r = Self::scaffold(output_dir, COLS, ROWS, FPS, "recording-save.txt")?;
+        // The lifecycle tour keeps the original frameless layout for stable
+        // chapter art; the separate shell storyboard showcases the new skins.
+        r.app.frame_skin = SkinId::Frameless;
         // Get to the real Active screen through the real name-entry flow.
         for ch in "Mochi".chars() {
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
-                START_NOW,
-            );
+            r.press_char(ch);
         }
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), START_NOW);
+        r.press(KeyCode::Enter);
 
-        let g = &mut app.game;
+        let g = &mut r.app.game;
         // Hold the cracked egg long enough for the intro ribbon to hand over
         // to the EGG stage ribbon before it hatches.
         g.age = HATCH_AGE - 2.55;
@@ -90,18 +119,62 @@ impl Recorder {
         g.neglect_secs = 0.0;
         g.cooldowns = [0.0; 4];
         g.rng = Rng::from_seed(MINI_SEED);
+        Ok(r)
+    }
 
-        let out = BufWriter::new(File::create(output_dir.join("frames.bin"))?);
-        Ok(Self {
-            app,
-            frame: 0,
-            out,
-            marks: Vec::new(),
-        })
+    fn new_styles(output_dir: &Path) -> io::Result<Self> {
+        let mut r = Self::scaffold(
+            output_dir,
+            STYLE_COLS,
+            STYLE_ROWS,
+            STYLE_FPS,
+            "styles-save.txt",
+        )?;
+        r.press(KeyCode::Enter);
+        let g = &mut r.app.game;
+        g.stage = Stage::Child;
+        g.species = Species::None;
+        g.age = 1_800.0;
+        g.generation = 2;
+        g.satiety = 72.0;
+        g.happiness = 82.0;
+        g.energy = 90.0;
+        g.hygiene = 84.0;
+        g.health = 100.0;
+        g.bond = 92.0;
+        g.discipline = 34.0;
+        g.weight = 8.0;
+        g.illness = 0.0;
+        g.sick = false;
+        g.asleep = false;
+        g.alive = true;
+        g.death = None;
+        g.care_mistakes = 0;
+        g.neglect_secs = 0.0;
+        g.cooldowns = [0.0; 4];
+        g.rng = Rng::from_seed(MINI_SEED);
+        for action in [
+            Action::Meal,
+            Action::Meal,
+            Action::Meal,
+            Action::Treat,
+            Action::Clean,
+            Action::Pet,
+            Action::Train,
+        ] {
+            r.app.journal.record_care(action);
+        }
+        r.app.journal.reach_generation(2);
+        r.app.journal.xp = 32;
+        r.app.journal.refresh();
+        r.app.messages.clear();
+        r.app.toasts.clear();
+        r.app.frame_skin = SkinId::Meadow;
+        Ok(r)
     }
 
     fn now(&self) -> u64 {
-        START_NOW + (self.frame as f64 / f64::from(FPS)) as u64
+        START_NOW + (self.frame as f64 / f64::from(self.fps)) as u64
     }
 
     fn mark(&mut self, name: &'static str) {
@@ -142,8 +215,8 @@ impl Recorder {
         self.app.game.cooldowns = [0.0; 4];
     }
 
-    fn frame_count(seconds: f64) -> usize {
-        (seconds * f64::from(FPS)).round() as usize
+    fn frame_count(&self, seconds: f64) -> usize {
+        (seconds * f64::from(self.fps)).round() as usize
     }
 
     /// Step one rendered frame. `key` is handled before the simulation tick,
@@ -152,7 +225,7 @@ impl Recorder {
         if let Some(code) = key {
             self.press(code);
         }
-        let dt = 1.0 / f64::from(FPS);
+        let dt = 1.0 / f64::from(self.fps);
         let now = self.now();
         self.app.tick(dt, now);
         self.write_frame()?;
@@ -168,7 +241,7 @@ impl Recorder {
     }
 
     fn run_seconds(&mut self, seconds: f64) -> io::Result<()> {
-        self.run(Self::frame_count(seconds))
+        self.run(self.frame_count(seconds))
     }
 
     fn run_until_stage(&mut self, target: Stage, limit: usize) -> io::Result<()> {
@@ -186,7 +259,12 @@ impl Recorder {
     }
 
     fn write_frame(&mut self) -> io::Result<()> {
-        let canvas = ui::render_with_mode(&self.app, COLS, ROWS, termforge::PixelMode::HalfBlock);
+        let canvas = ui::render_with_mode(
+            &self.app,
+            self.cols,
+            self.rows,
+            termforge::PixelMode::HalfBlock,
+        );
         for cell in canvas.cells() {
             self.out.write_all(&(cell.ch as u32).to_le_bytes())?;
             self.out.write_all(&rgb(cell.fg).to_le_bytes())?;
@@ -199,14 +277,20 @@ impl Recorder {
     fn write_manifest(&self, output_dir: &Path) -> io::Result<()> {
         let mut text = String::new();
         text.push_str("{\n");
-        text.push_str(&format!("  \"fps\": {FPS},\n"));
-        text.push_str(&format!("  \"cols\": {COLS},\n"));
-        text.push_str(&format!("  \"rows\": {ROWS},\n"));
+        text.push_str(&format!("  \"fps\": {},\n", self.fps));
+        text.push_str(&format!("  \"cols\": {},\n", self.cols));
+        text.push_str(&format!("  \"rows\": {},\n", self.rows));
         text.push_str(&format!("  \"cell_w\": {CELL_W},\n"));
         text.push_str(&format!("  \"cell_h\": {CELL_H},\n"));
         text.push_str(&format!("  \"frames\": {},\n", self.frame));
-        text.push_str(&format!("  \"width\": {},\n", u32::from(COLS) * CELL_W));
-        text.push_str(&format!("  \"height\": {},\n", u32::from(ROWS) * CELL_H));
+        text.push_str(&format!(
+            "  \"width\": {},\n",
+            u32::from(self.cols) * CELL_W
+        ));
+        text.push_str(&format!(
+            "  \"height\": {},\n",
+            u32::from(self.rows) * CELL_H
+        ));
         text.push_str("  \"marks\": [\n");
         for (index, mark) in self.marks.iter().enumerate() {
             let comma = if index + 1 == self.marks.len() {
@@ -218,7 +302,7 @@ impl Recorder {
                 "    {{\"name\": \"{}\", \"frame\": {}, \"time\": {:.3}}}{comma}\n",
                 mark.name,
                 mark.frame,
-                mark.frame as f64 / f64::from(FPS)
+                mark.frame as f64 / f64::from(self.fps)
             ));
         }
         text.push_str("  ]\n}\n");
@@ -353,7 +437,11 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     let final_message = r.app.messages().back().cloned().unwrap_or_default();
     println!("mini-game: {mini_frames} frames, final message: {final_message}");
     r.mark("play_done");
-    r.run_seconds(1.65)?;
+    if r.app.mode == Mode::MiniResult {
+        r.run_seconds(1.15)?;
+        r.press(KeyCode::Enter);
+    }
+    r.run_seconds(0.50)?;
 
     // ── Adult: Spark, then flash through Dewdrop and Pebble ─────────────────
     {
@@ -423,9 +511,55 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     r.out.flush()?;
     r.write_manifest(output_dir)?;
     println!(
-        "captured {} frames ({:.2}s) at {FPS} fps -> {}",
+        "captured {} frames ({:.2}s) at {} fps -> {}",
         r.frame,
-        r.frame as f64 / f64::from(FPS),
+        r.frame as f64 / f64::from(r.fps),
+        r.fps,
+        output_dir.display()
+    );
+    Ok(())
+}
+
+/// Deterministic capture for the shell showcase GIF. The skin is switched
+/// directly (never through the picker overlay) so every frame shows the
+/// finished UI, and the Journal is opened through the real `J` key.
+pub fn capture_styles(output_dir: &Path) -> io::Result<()> {
+    let mut r = Recorder::new_styles(output_dir)?;
+    r.mark("start");
+    r.run_seconds(1.9)?;
+
+    let styles = [
+        ("berry", SkinId::Berry, 1.25),
+        ("sky", SkinId::Sky, 1.25),
+        ("honey", SkinId::Honey, 1.25),
+        ("twilight", SkinId::Twilight, 1.25),
+        ("frameless", SkinId::Frameless, 1.45),
+        ("meadow_return", SkinId::Meadow, 1.0),
+    ];
+    for (name, skin, hold) in styles {
+        r.app.frame_skin = skin;
+        r.mark(name);
+        r.run_seconds(hold)?;
+    }
+
+    r.press_char('j');
+    r.mark("journal");
+    r.run_seconds(2.3)?;
+    r.press_char('2');
+    r.mark("journal_guide");
+    r.run_seconds(1.7)?;
+    r.press_char('4');
+    r.mark("journal_wishes");
+    r.run_seconds(1.7)?;
+    r.mark("end");
+
+    r.out.flush()?;
+    r.write_manifest(output_dir)?;
+    println!(
+        "captured {} frames ({:.2}s) at {} fps -> {}",
+        r.frame,
+        r.frame as f64 / f64::from(r.fps),
+        r.fps,
         output_dir.display()
     );
     Ok(())

@@ -5,19 +5,23 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::game::journal::{
+    Journal, JournalStats, Keepsake, Stamp, WISH_SLOTS, Wish, WishKind, find_badge,
+};
 use crate::game::{
     CD_MEDICINE, CD_PET, CD_TRAIN, CD_TREAT, COOLDOWN_SLOTS, DeathCause, Game, Species, Stage,
 };
 use crate::rng::Rng;
 
 const MAGIC: &str = "TERMAGOTCHI";
-const VERSION: &str = "2";
-const LEGACY_MAGIC: &str = "HATCHWICK";
+const VERSION: &str = "3";
 const LEGACY_VERSION: &str = "1";
+const LEGACY_MAGIC: &str = "HATCHWICK";
 
 #[derive(Debug)]
 pub struct Saved {
     pub game: Game,
+    pub journal: Journal,
     pub saved_at: u64,
 }
 
@@ -88,7 +92,7 @@ impl Store {
         match read_saved(legacy) {
             Ok(saved) => {
                 // Migrate the legacy save into the Termagotchi location.
-                let _ = self.save(&saved.game, saved.saved_at);
+                let _ = self.save(&saved.game, &saved.journal, saved.saved_at);
                 LoadOutcome::Loaded(saved)
             }
             Err(ReadError::Missing) => LoadOutcome::Missing,
@@ -99,14 +103,14 @@ impl Store {
         }
     }
 
-    pub fn save(&self, game: &Game, saved_at: u64) -> io::Result<()> {
+    pub fn save(&self, game: &Game, journal: &Journal, saved_at: u64) -> io::Result<()> {
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
 
         let temp = with_suffix(&self.path, ".tmp");
         let backup = with_suffix(&self.path, ".bak");
-        write_synced(&temp, encode(game, saved_at).as_bytes())?;
+        write_synced(&temp, encode(game, journal, saved_at).as_bytes())?;
         self.rotate_backup(&backup)?;
         replace_file(&temp, &self.path)
     }
@@ -182,7 +186,7 @@ fn replace_file(temp: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(temp, destination)
 }
 
-fn encode(game: &Game, saved_at: u64) -> String {
+fn encode(game: &Game, journal: &Journal, saved_at: u64) -> String {
     let mut body = String::new();
     add(&mut body, "saved_at", saved_at);
     add(&mut body, "name", hex_encode(&game.name));
@@ -215,21 +219,87 @@ fn encode(game: &Game, saved_at: u64) -> String {
     add(&mut body, "cd_pet", float(game.cooldowns[CD_PET]));
     add(&mut body, "rng_state", game.rng.state);
     add(&mut body, "hatch_seed", game.hatch_seed);
+    encode_journal(&mut body, journal);
 
     let sum = checksum(body.as_bytes());
     format!("{MAGIC} {VERSION} {sum:016x}\n{body}")
+}
+
+fn encode_journal(body: &mut String, journal: &Journal) {
+    add(body, "j_xp", journal.xp);
+    add(body, "j_wish_cursor", journal.wish_cursor);
+    for (slot, wish) in journal.wishes.iter().enumerate() {
+        add(body, &format!("j_wish_{slot}_kind"), wish.kind.token());
+        add(body, &format!("j_wish_{slot}_base"), wish.baseline);
+    }
+    let stats = &journal.stats;
+    add(body, "j_meals", stats.meals);
+    add(body, "j_treats", stats.treats);
+    add(body, "j_cleans", stats.cleans);
+    add(body, "j_training", stats.training);
+    add(body, "j_pats", stats.pats);
+    add(body, "j_recoveries", stats.recoveries);
+    add(body, "j_games_finished", stats.games_finished);
+    add(body, "j_fruit_caught", stats.fruit_caught);
+    add(body, "j_stars_caught", stats.stars_caught);
+    add(body, "j_golden_caught", stats.golden_caught);
+    add(body, "j_best_combo", stats.best_combo);
+    add(body, "j_best_score", stats.best_score);
+    add(body, "j_clean_games", stats.clean_games);
+    add(body, "j_hatches", stats.hatches);
+    add(body, "j_perfect_adults", stats.perfect_adults);
+    add(body, "j_generations", stats.generations);
+    add(body, "j_elders_raised", stats.elders_raised);
+    add(body, "j_species_seen", stats.species_seen);
+    add(body, "j_looks_seen", stats.looks_seen);
+    add(body, "j_wishes_done", stats.wishes_done);
+    add(body, "j_unlocked", encode_stamps(&journal.unlocked));
+    add(body, "j_keepsakes", encode_keepsakes(&journal.keepsakes));
+}
+
+fn encode_stamps(stamps: &[Stamp]) -> String {
+    if stamps.is_empty() {
+        return "-".to_string();
+    }
+    stamps
+        .iter()
+        .map(|stamp| format!("{}:{}", stamp.badge, stamp.tier))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn encode_keepsakes(keepsakes: &[Keepsake]) -> String {
+    if keepsakes.is_empty() {
+        return "-".to_string();
+    }
+    keepsakes
+        .iter()
+        .map(|kept| {
+            format!(
+                "{},{},{},{},{},{},{}",
+                hex_encode(&kept.name),
+                kept.generation,
+                kept.species.token(),
+                kept.stage.token(),
+                kept.palette,
+                kept.age_secs,
+                kept.death.token()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn decode(text: &str) -> Result<Saved, String> {
     let (header, body) = text
         .split_once('\n')
         .ok_or_else(|| "missing header".to_string())?;
-    verify_header(header, body)?;
+    let version = verify_header(header, body)?;
     let fields = parse_fields(body)?;
-    build_saved(&fields)
+    build_saved(&fields, version)
 }
 
-fn verify_header(header: &str, body: &str) -> Result<(), String> {
+fn verify_header(header: &str, body: &str) -> Result<u32, String> {
     let mut parts = header.split_whitespace();
     let magic = parts
         .next()
@@ -237,16 +307,18 @@ fn verify_header(header: &str, body: &str) -> Result<(), String> {
     let version = parts
         .next()
         .ok_or_else(|| "not a Termagotchi save".to_string())?;
-    let known_magic = matches!(
-        (magic, version),
-        (MAGIC, VERSION) | (MAGIC, LEGACY_VERSION) | (LEGACY_MAGIC, LEGACY_VERSION)
-    );
-    if !known_magic {
+    let known = match (magic, version) {
+        (MAGIC, "3") => Some(3),
+        (MAGIC, "2") => Some(2),
+        (MAGIC, LEGACY_VERSION) | (LEGACY_MAGIC, LEGACY_VERSION) => Some(1),
+        _ => None,
+    };
+    let Some(number) = known else {
         if matches!(magic, MAGIC | LEGACY_MAGIC) {
             return Err(format!("unsupported save version: {version}"));
         }
         return Err("not a Termagotchi save".to_string());
-    }
+    };
     let sum_text = parts.next().ok_or_else(|| "missing checksum".to_string())?;
     if parts.next().is_some() {
         return Err("malformed header".to_string());
@@ -255,7 +327,7 @@ fn verify_header(header: &str, body: &str) -> Result<(), String> {
     if checksum(body.as_bytes()) != expected {
         return Err("checksum mismatch".to_string());
     }
-    Ok(())
+    Ok(number)
 }
 
 fn parse_fields(body: &str) -> Result<HashMap<&str, &str>, String> {
@@ -274,7 +346,7 @@ fn parse_fields(body: &str) -> Result<HashMap<&str, &str>, String> {
     Ok(fields)
 }
 
-fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
+fn build_saved(fields: &HashMap<&str, &str>, version: u32) -> Result<Saved, String> {
     macro_rules! get {
         ($key:literal) => {
             fields
@@ -335,10 +407,128 @@ fn build_saved(fields: &HashMap<&str, &str>) -> Result<Saved, String> {
         palette: 0,
     };
     game.sanitize();
+    let journal = if version >= 3 {
+        parse_journal(fields)?
+    } else {
+        Journal::adopted(&game)
+    };
     Ok(Saved {
         game,
+        journal,
         saved_at: parse_u64(get!("saved_at"), "saved_at")?,
     })
+}
+
+fn need<'a>(fields: &HashMap<&'a str, &'a str>, key: &str) -> Result<&'a str, String> {
+    fields
+        .get(key)
+        .copied()
+        .ok_or_else(|| format!("missing field: {key}"))
+}
+
+fn parse_journal(fields: &HashMap<&str, &str>) -> Result<Journal, String> {
+    let stats = JournalStats {
+        meals: parse_u32(need(fields, "j_meals")?, "j_meals")?,
+        treats: parse_u32(need(fields, "j_treats")?, "j_treats")?,
+        cleans: parse_u32(need(fields, "j_cleans")?, "j_cleans")?,
+        training: parse_u32(need(fields, "j_training")?, "j_training")?,
+        pats: parse_u32(need(fields, "j_pats")?, "j_pats")?,
+        recoveries: parse_u32(need(fields, "j_recoveries")?, "j_recoveries")?,
+        games_finished: parse_u32(need(fields, "j_games_finished")?, "j_games_finished")?,
+        fruit_caught: parse_u32(need(fields, "j_fruit_caught")?, "j_fruit_caught")?,
+        stars_caught: parse_u32(need(fields, "j_stars_caught")?, "j_stars_caught")?,
+        golden_caught: parse_u32(need(fields, "j_golden_caught")?, "j_golden_caught")?,
+        best_combo: parse_u32(need(fields, "j_best_combo")?, "j_best_combo")?,
+        best_score: parse_u32(need(fields, "j_best_score")?, "j_best_score")?,
+        clean_games: parse_u32(need(fields, "j_clean_games")?, "j_clean_games")?,
+        hatches: parse_u32(need(fields, "j_hatches")?, "j_hatches")?,
+        perfect_adults: parse_u32(need(fields, "j_perfect_adults")?, "j_perfect_adults")?,
+        generations: parse_u32(need(fields, "j_generations")?, "j_generations")?,
+        elders_raised: parse_u32(need(fields, "j_elders_raised")?, "j_elders_raised")?,
+        species_seen: parse_u8(need(fields, "j_species_seen")?, "j_species_seen")?,
+        looks_seen: parse_u32(need(fields, "j_looks_seen")?, "j_looks_seen")?,
+        wishes_done: parse_u32(need(fields, "j_wishes_done")?, "j_wishes_done")?,
+    };
+
+    let mut wishes = [Wish {
+        kind: WishKind::CatchStars,
+        baseline: 0,
+    }; WISH_SLOTS];
+    for (slot, wish) in wishes.iter_mut().enumerate() {
+        let kind_key = format!("j_wish_{slot}_kind");
+        let base_key = format!("j_wish_{slot}_base");
+        let kind = WishKind::from_token(need(fields, &kind_key)?)
+            .ok_or_else(|| format!("invalid wish kind: {kind_key}"))?;
+        wish.kind = kind;
+        wish.baseline = parse_u32(need(fields, &base_key)?, &base_key)?;
+    }
+
+    let mut journal = Journal {
+        stats,
+        unlocked: parse_stamps(need(fields, "j_unlocked")?)?,
+        keepsakes: parse_keepsakes(need(fields, "j_keepsakes")?)?,
+        xp: parse_u64(need(fields, "j_xp")?, "j_xp")?,
+        wishes,
+        wish_cursor: parse_u32(need(fields, "j_wish_cursor")?, "j_wish_cursor")? as usize,
+        last_level: 1,
+    };
+    journal.sanitize();
+    Ok(journal)
+}
+
+fn parse_stamps(text: &str) -> Result<Vec<Stamp>, String> {
+    if text == "-" {
+        return Ok(Vec::new());
+    }
+    text.split(',')
+        .map(|entry| {
+            let (id, tier) = entry
+                .split_once(':')
+                .ok_or_else(|| "invalid badge stamp".to_string())?;
+            let def = find_badge(id).ok_or_else(|| format!("unknown badge: {id}"))?;
+            let tier: u8 = tier.parse().map_err(|_| "invalid badge tier".to_string())?;
+            Ok(Stamp {
+                badge: def.id,
+                tier,
+            })
+        })
+        .collect()
+}
+
+fn parse_keepsakes(text: &str) -> Result<Vec<Keepsake>, String> {
+    if text == "-" {
+        return Ok(Vec::new());
+    }
+    text.split(';')
+        .map(|entry| {
+            let parts: Vec<&str> = entry.split(',').collect();
+            if parts.len() != 7 {
+                return Err("invalid keepsake".to_string());
+            }
+            let name = decode_hex(parts[0])?;
+            if !valid_name(&name) {
+                return Err("invalid keepsake name".to_string());
+            }
+            let generation = parse_u32(parts[1], "keepsake generation")?;
+            let species = Species::from_token(parts[2])
+                .ok_or_else(|| "invalid keepsake species".to_string())?;
+            let stage =
+                Stage::from_token(parts[3]).ok_or_else(|| "invalid keepsake stage".to_string())?;
+            let palette = parse_u8(parts[4], "keepsake palette")?;
+            let age_secs = parse_u64(parts[5], "keepsake age")?;
+            let death = DeathCause::from_token(parts[6])
+                .ok_or_else(|| "invalid keepsake cause".to_string())?;
+            Ok(Keepsake {
+                name,
+                generation,
+                species,
+                stage,
+                palette,
+                age_secs,
+                death,
+            })
+        })
+        .collect()
 }
 
 fn parse_bool(text: &str, key: &str) -> Result<bool, String> {
@@ -365,6 +555,10 @@ fn parse_f64(text: &str, key: &str) -> Result<f64, String> {
     } else {
         Err(format!("non-finite number: {key}"))
     }
+}
+
+fn parse_u8(text: &str, key: &str) -> Result<u8, String> {
+    text.parse().map_err(|_| format!("invalid integer: {key}"))
 }
 
 fn parse_u32(text: &str, key: &str) -> Result<u32, String> {

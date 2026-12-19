@@ -1,8 +1,15 @@
+mod art;
+mod frame;
+mod journal;
 mod pixel;
+mod result;
 mod scene;
+mod skin;
 mod sprites;
 mod studio;
+mod theme;
 
+pub(crate) use skin::SkinId;
 pub use termforge::{Canvas, Cell};
 
 use std::env;
@@ -29,84 +36,12 @@ const BAR_BG: C = rgb(0x241B38);
 const BAR_BG_ALT: C = rgb(0x30244A);
 const BAR_INK: C = rgb(0xFFF4E6);
 const BAR_MUTED: C = rgb(0xB9AED6);
-const BAR_ACCENT: C = rgb(0xFFB7D5);
 const BAR_GOLD: C = rgb(0xFFD86B);
 const BAR_ALERT: C = rgb(0xFF8FA3);
 const PAPER: C = rgb(0xFFF8EB);
 const INK: C = rgb(0x4A3B5C);
-const EDGE: C = rgb(0xFF8FB3);
 const DARK_BG: C = rgb(0x201832);
 const DARK_RULE: C = rgb(0x473A6B);
-
-const HELP_ROWS: &[(&str, bool)] = &[
-    ("CARE", true),
-    (
-        " [1] Meal       restores satiety, adds a little weight",
-        false,
-    ),
-    (
-        " [2] Treat      boosts happiness, hurts health and weight",
-        false,
-    ),
-    (
-        " [3] Play       catching mini-game; needs Child+, energy and health",
-        false,
-    ),
-    (" [4] Clean      restores hygiene", false),
-    (
-        " [5] Sleep      toggles sleep; energy recovers while asleep",
-        false,
-    ),
-    (
-        " [6] Medicine   treats illness; serious illness needs two doses",
-        false,
-    ),
-    (
-        " [7] Train      raises discipline; needs Child+, energy, health",
-        false,
-    ),
-    (" [8] Pet        raises bond and a little happiness", false),
-    (" [V] 3D Studio  inspect your companion in 3D", false),
-    ("LIFE", true),
-    (
-        " Egg 1m > Baby 10m > Child 1h > Teen 4h > Adult 24h > Elder 48h",
-        false,
-    ),
-    (
-        " Neglect causes illness and care mistakes. Training and mistakes",
-        false,
-    ),
-    (
-        " choose an adult form: Spark, Dewdrop or Pebble. While away,",
-        false,
-    ),
-    (
-        " needs decay at half speed for 8h, then pause; age keeps moving.",
-        false,
-    ),
-    (
-        " Neglect cannot kill while away, but old age can still arrive.",
-        false,
-    ),
-    ("SAVES", true),
-    (
-        " Actions save automatically. [S] saves now. [Q] quits.",
-        false,
-    ),
-];
-
-const COMPACT_HELP_ROWS: &[(&str, bool)] = &[
-    ("CARE", true),
-    (" 1 Meal  2 Treat  3 Play  4 Clean", false),
-    (" 5 Sleep  6 Medicine  7 Train  8 Pet", false),
-    (" [V] 3D Studio  inspect your companion in 3D", false),
-    ("LIFE", true),
-    (" Egg>Baby>Child>Teen>Adult>Elder (48h)", false),
-    (" Neglect causes illness and care mistakes.", false),
-    (" Adult forms: Spark, Dewdrop or Pebble.", false),
-    ("SAVES", true),
-    (" Autosave; [S] saves, [Q] quits.", false),
-];
 
 const ACTIONS: [(&str, &str, &str, C); 8] = [
     ("1", "▲", "Meal", rgb(0xFFC9B5)),
@@ -152,14 +87,51 @@ pub fn render_into(app: &App, canvas: &mut Canvas, graphics: &mut EngineGraphics
             draw_confirm(canvas, app);
         }
         Mode::MiniGame => draw_mini(canvas, app, color, graphics),
+        Mode::MiniResult => result::draw_result(canvas, app, color, graphics),
         Mode::Recover => draw_recover(canvas, app),
         Mode::Dead => draw_dead(canvas, app, color, graphics),
         Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
+        Mode::Journal => journal::draw_journal(canvas, app),
     }
 }
 
 fn colors_enabled() -> bool {
     engine_colors_enabled()
+}
+
+/// Copy every painted cell from an off-screen canvas into a target rectangle.
+fn blit_cells(target: &mut Canvas, source: &Canvas, x: i32, y: i32) {
+    for row in 0..source.height() {
+        for col in 0..source.width() {
+            if let Some(cell) = source.get(col, row) {
+                target.paint(x + col, y + row, cell.ch, cell.fg, cell.bg, cell.bold);
+            }
+        }
+    }
+}
+
+pub(crate) fn action_at(
+    skin: SkinId,
+    width: u16,
+    height: u16,
+    column: u16,
+    row: u16,
+) -> Option<usize> {
+    frame::action_at(skin, width, height, column, row)
+}
+
+pub(crate) fn style_picker_skin_at(
+    width: u16,
+    height: u16,
+    column: u16,
+    row: u16,
+) -> Option<SkinId> {
+    frame::style_picker_skin_at(
+        i32::from(width),
+        i32::from(height),
+        i32::from(column),
+        i32::from(row),
+    )
 }
 
 fn reduced_motion() -> bool {
@@ -179,6 +151,8 @@ fn draw_below_confirm(canvas: &mut Canvas, app: &App, color: bool, graphics: &mu
         Mode::Recover => draw_recover(canvas, app),
         Mode::Help => draw_help(canvas),
         Mode::Studio => studio::draw_studio(canvas, app, color, graphics),
+        Mode::Journal => journal::draw_journal(canvas, app),
+        Mode::MiniResult => result::draw_result(canvas, app, color, graphics),
         _ => draw_main(canvas, app, color, graphics),
     }
 }
@@ -236,128 +210,233 @@ fn needs_attention(game: &Game) -> bool {
             || game.health < 25.0)
 }
 
-fn overlay_color(bg: C) -> C {
-    match bg {
-        C::Rgb { r, g, b } => {
-            let luminance =
-                (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0;
-            if luminance > 0.56 { INK } else { BAR_INK }
-        }
-        _ => C::Reset,
-    }
-}
+const DIM_HUD: C = theme::rgb(0x7F72A8);
 
-/// Write text directly over a scene row, keeping each cell's background so the
-/// sky/pet pixel underneath still shows around the glyphs.
-fn draw_overlay_text(canvas: &mut Canvas, x: i32, y: i32, text: &str, bold: bool) {
-    for (index, ch) in text.chars().enumerate() {
-        let cx = x + index as i32;
-        let Some(cell) = canvas.get(cx, y) else {
-            continue;
-        };
-        let bg = cell.bg;
-        let fg = overlay_color(bg);
-        canvas.paint(cx, y, ch, fg, bg, bold);
-    }
-}
-
-fn draw_overlay_center(canvas: &mut Canvas, y: i32, text: &str, bold: bool) {
-    let x = ((canvas.width() - text.chars().count() as i32) / 2).max(1);
-    draw_overlay_text(canvas, x, y, text, bold);
-}
-
-fn draw_status_overlay(canvas: &mut Canvas, app: &App, compact: bool) {
+/// The persistent in-game HUD ribbon: nameplate, stage pips, bond hearts, and
+/// day/generation, framed on dark plum with a central glass capsule.
+fn draw_status_ribbon(canvas: &mut Canvas, app: &App, compact: bool) {
     let w = canvas.width();
-    if compact && let Some(message) = app.recent_message() {
-        let text = clipped(message, (w - 2).max(1) as usize);
-        draw_overlay_center(canvas, 1, &text, true);
-        return;
-    }
-
     let game = app.game();
-    let spaced = w >= 64;
-    let pips: Vec<&str> = (0..6)
-        .map(|index| {
-            if index <= stage_index(game.stage) {
-                "●"
-            } else {
-                "○"
-            }
-        })
-        .collect();
-    let hearts_count = (game.bond / 20.0).round().clamp(0.0, 5.0) as usize;
-    let hearts: Vec<&str> = (0..5)
-        .map(|index| if index < hearts_count { "♥" } else { "♡" })
-        .collect();
-    let pips = pips.join(if spaced { " " } else { "" });
-    let hearts = hearts.join("");
-    let center = format!("{pips} {hearts}");
-    let center_w = center.chars().count() as i32;
-    let center_x = ((w - center_w) / 2).max(1);
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, 1, w, 1, ' ', theme::CREAM, bg);
+    canvas.paint(0, 1, '▐', theme::GOLD, bg, false);
+    canvas.paint(w - 1, 1, '▌', theme::GOLD, bg, false);
+
+    let spaced = !compact;
+    let pips_w = 6 + if spaced { 5 } else { 0 };
+    let capsule_w = pips_w + 2 + 5 + 4;
+    let capsule_x = ((w - capsule_w) / 2).max(1);
+    theme::fill_capsule(canvas, capsule_x, 1, capsule_w, theme::TWILIGHT_SOFT, bg);
+
+    let reached = stage_index(game.stage) as i32;
+    let mut x = capsule_x + 2;
+    for stage in 0..6 {
+        let (ch, fg) = if stage <= reached {
+            ('●', theme::GOLD)
+        } else {
+            ('○', DIM_HUD)
+        };
+        canvas.paint(x, 1, ch, fg, theme::TWILIGHT_SOFT, false);
+        x += 1;
+        if spaced && stage < 5 {
+            canvas.paint(x, 1, ' ', theme::CREAM, theme::TWILIGHT_SOFT, false);
+            x += 1;
+        }
+    }
+    x += 2;
+    let hearts = (game.bond / 20.0).round().clamp(0.0, 5.0) as usize;
+    for index in 0..5 {
+        let (ch, fg) = if index < hearts {
+            ('♥', theme::ROSE)
+        } else {
+            ('♡', DIM_HUD)
+        };
+        canvas.paint(x, 1, ch, fg, theme::TWILIGHT_SOFT, false);
+        x += 1;
+    }
 
     let stage = header_stage(game);
-    let left = format!("✦ {} · {}", game.name, stage);
-    let left_max = (center_x - 4).max(8) as usize;
-    let left = clipped(&left, left_max);
-    draw_overlay_text(canvas, 1, 1, &left, true);
+    let left_room = (capsule_x - 6).max(4) as usize;
+    let title = format!("{} · {}", game.name, stage);
+    let left = if compact {
+        clipped(&game.name, left_room)
+    } else {
+        clipped(&title, left_room)
+    };
+    canvas.text_on(2, 1, "✦", theme::GOLD, bg, true);
+    canvas.text_on(4, 1, &left, theme::CREAM, bg, true);
 
     let day = if app.night > 0.5 || !game.alive {
         "☾"
     } else {
         "☀"
     };
-    let right = if w >= 60 {
-        format!("{day} Gen {}", game.generation)
+    let generation = if w >= 60 {
+        format!("Gen {}", game.generation)
     } else {
-        format!("{day} G{}", game.generation)
+        format!("G{}", game.generation)
     };
-    let right_w = right.chars().count() as i32;
-    let right_x = (w - 1 - right_w).max(1);
-    draw_overlay_text(canvas, right_x, 1, &right, true);
-    draw_overlay_text(canvas, center_x, 1, &center, false);
+    let right_w = 2 + generation.chars().count() as i32;
+    let right_x = w - 1 - right_w;
+    canvas.text_on(right_x, 1, day, theme::GOLD, bg, true);
+    canvas.text_on(right_x + 2, 1, &generation, theme::CREAM_MUTED, bg, false);
+
     if needs_attention(game) {
-        draw_overlay_text(canvas, center_x - 2, 1, "!", true);
+        let alert_x = capsule_x + capsule_w + 2;
+        if alert_x + 5 < right_x {
+            theme::draw_pill(
+                canvas,
+                alert_x,
+                1,
+                "!",
+                theme::ALERT,
+                theme::CREAM,
+                bg,
+                true,
+            );
+        }
     }
 }
 
-fn draw_action_row(canvas: &mut Canvas, y: i32, actions: &[(&str, &str, &str, C)]) {
+/// A cozy message tag on compact screens when there is no progress toast.
+fn draw_message_ribbon(canvas: &mut Canvas, y: i32, message: &str) {
     let w = canvas.width();
+    draw_message_ribbon_in(canvas, 0, w, y, message);
+}
+
+fn draw_message_ribbon_in(canvas: &mut Canvas, left: i32, width: i32, y: i32, message: &str) {
+    let text = clipped(message, (width - 10).max(1) as usize);
+    let tag_w = (text.chars().count() as i32 + 6).min(width - 4).max(8);
+    let x = left + (width - tag_w) / 2;
+    canvas.fill_rect(x, y, tag_w, 1, ' ', theme::INK, theme::PAPER);
+    canvas.paint(x, y, '▐', theme::ROSE, theme::PAPER, false);
+    canvas.paint(x + tag_w - 1, y, '▌', theme::ROSE, theme::PAPER, false);
+    canvas.text_on(x + 2, y, &text, theme::INK, theme::PAPER, true);
+}
+
+/// The top and bottom action bars: a dark wooden rail holding pastel
+/// capsule buttons with dark keycap chips.
+fn draw_action_rail(canvas: &mut Canvas, y: i32, actions: &[(&str, &str, &str, C)]) {
+    let w = canvas.width();
+    let rail = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, rail);
+    let compact = w < 64;
+    let margin = if compact { 0 } else { 1 };
+    let gap = 1;
     let count = actions.len() as i32;
+    let usable = (w - margin * 2 - gap * (count - 1)).max(count);
+    let base = usable / count;
+    let extra = usable % count;
+    let mut x = margin;
     for (index, (key, icon, label, color)) in actions.iter().enumerate() {
-        let x0 = index as i32 * w / count;
-        let x1 = (index as i32 + 1) * w / count;
-        let width = (x1 - x0).max(1);
-        canvas.fill_rect(x0, y, width, 1, ' ', INK, *color);
-        let text = clipped(&format!("{key} {icon} {label}"), width as usize);
-        let tx = x0 + ((width - text.chars().count() as i32) / 2).max(0);
-        canvas.text_on(tx, y, &text, INK, *color, true);
+        let width = base + i32::from((index as i32) < extra);
+        draw_action_button(canvas, x, y, width, key, icon, label, *color, rail, compact);
+        x += width + gap;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_action_button(
+    canvas: &mut Canvas,
+    x: i32,
+    y: i32,
+    width: i32,
+    key: &str,
+    icon: &str,
+    label: &str,
+    color: C,
+    rail: C,
+    compact: bool,
+) {
+    canvas.paint(x, y, '▐', color, rail, false);
+    canvas.paint(x + width - 1, y, '▌', color, rail, false);
+    if width <= 2 {
+        return;
+    }
+    let inner_x = x + 1;
+    let inner_w = width - 2;
+    canvas.fill_rect(inner_x, y, inner_w, 1, ' ', theme::INK, color);
+    let label_w = label.chars().count() as i32;
+    let content_w = if compact { 4 + label_w } else { 6 + label_w };
+    let start = inner_x + ((inner_w - content_w) / 2).max(0);
+    theme::draw_keycap(canvas, start, y, key, theme::CREAM, theme::INK, color);
+    let icon_x = if compact { start + 3 } else { start + 4 };
+    let label_x = if compact { start + 4 } else { start + 6 };
+    canvas.text_on(icon_x, y, icon, theme::INK, color, true);
+    let room = (inner_x + inner_w - label_x).max(0) as usize;
+    canvas.text_on(label_x, y, &clipped(label, room), theme::INK, color, true);
+}
+
+fn draw_control_bar(canvas: &mut Canvas, y: i32, message: &str) {
+    let w = canvas.width();
+    let bg = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, bg);
+    canvas.paint(0, y, '▐', theme::TWILIGHT_RULE, bg, false);
+    canvas.paint(w - 1, y, '▌', theme::TWILIGHT_RULE, bg, false);
+    let hints = [
+        ("T", "Style"),
+        ("H", "Help"),
+        ("J", "Journal"),
+        ("V", "Studio"),
+        ("S", "Save"),
+        ("Q", "Quit"),
+    ];
+    let mut x = 1;
+    for (key, label) in hints {
+        let needs = 3 + 1 + label.chars().count() as i32 + 1;
+        if x + needs > w - 2 {
+            break;
+        }
+        x += theme::draw_key_hint(
+            canvas,
+            x,
+            y,
+            key,
+            label,
+            theme::KEYCAP_BG,
+            theme::KEYCAP_FG,
+            theme::CREAM_MUTED,
+            bg,
+        ) + 1;
+    }
+    if x + 6 < w {
+        canvas.paint(x, y, '│', theme::TWILIGHT_RULE, bg, false);
+        x += 2;
+        let available = (w - 1 - x).max(0) as usize;
+        if available >= 4 && !message.is_empty() {
+            canvas.text_on(x, y, &clipped(message, available), theme::CREAM, bg, false);
+        }
     }
 }
 
 fn draw_hint_bar(canvas: &mut Canvas, y: i32, left: &str, message: &str) {
     let w = canvas.width();
-    canvas.fill_rect(0, y, w, 1, ' ', BAR_INK, BAR_BG_ALT);
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, bg);
+    canvas.paint(0, y, '▐', theme::GOLD, bg, false);
+    canvas.paint(w - 1, y, '▌', theme::GOLD, bg, false);
     let left_w = left.chars().count() as i32;
-    canvas.text_on(1, y, left, BAR_MUTED, BAR_BG_ALT, false);
-    let msg_x = 1 + left_w + 3;
-    let available = (w - 1 - msg_x).max(0) as usize;
+    canvas.text_on(2, y, left, theme::GOLD, bg, true);
+    let msg_x = 2 + left_w + 3;
+    let available = (w - 2 - msg_x).max(0) as usize;
     if available >= 4 && !message.is_empty() {
         let text = clipped(message, available);
-        canvas.text_on(msg_x, y, &text, BAR_INK, BAR_BG_ALT, false);
+        canvas.text_on(msg_x, y, &text, theme::CREAM, bg, false);
     }
 }
 
 fn draw_footer_line(canvas: &mut Canvas, y: i32, text: &str, fg: C, bold: bool) {
     let w = canvas.width();
-    canvas.fill_rect(0, y, w, 1, ' ', fg, BAR_BG_ALT);
-    canvas.center_on(0, w, y, text, fg, BAR_BG_ALT, bold);
+    let bg = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', fg, bg);
+    canvas.center_on(0, w, y, text, fg, bg, bold);
 }
 
 fn draw_panel(canvas: &mut Canvas, x: i32, y: i32, width: i32, height: i32, bg: C, edge: C) {
     if width < 2 || height < 2 {
         return;
     }
-    canvas.fill_rect(x, y, width, height, ' ', INK, bg);
+    canvas.fill_rect(x, y, width, height, ' ', theme::INK, bg);
     let right = x + width - 1;
     let bottom = y + height - 1;
     for col in x + 1..right {
@@ -379,6 +458,18 @@ fn draw_panel(canvas: &mut Canvas, x: i32, y: i32, width: i32, height: i32, bg: 
 }
 
 fn draw_main(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
+    let layout = frame::main_layout(app.frame_skin(), canvas.width(), canvas.height());
+    if layout.chrome == frame::Chrome::Frameless {
+        draw_main_classic(canvas, app, color, graphics);
+    } else {
+        frame::draw_main_frame(canvas, app, color, graphics, &layout);
+    }
+    if app.style_picker_open() {
+        frame::draw_style_picker(canvas, app);
+    }
+}
+
+fn draw_main_classic(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
     let compact = compact_layout(canvas);
     let height = canvas.height();
     let (scene_rows, bottom_row, hint_row) = if compact {
@@ -401,22 +492,49 @@ fn draw_main(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineG
         color,
         reduced_motion(),
     );
-    draw_status_overlay(canvas, app, compact);
-    draw_action_row(canvas, 0, &ACTIONS[..4]);
-    draw_action_row(canvas, bottom_row, &ACTIONS[4..]);
+    draw_status_ribbon(canvas, app, compact);
+    if compact
+        && app.toasts.is_empty()
+        && let Some(message) = app.recent_message()
+    {
+        draw_message_ribbon(canvas, 2, message);
+    }
+    draw_action_rail(canvas, 0, &ACTIONS[..4]);
+    draw_action_rail(canvas, bottom_row, &ACTIONS[4..]);
+    if let Some(toast) = app.toasts.front() {
+        draw_toast(canvas, toast, 2);
+    }
     if let Some(y) = hint_row {
         let message = app
             .messages()
             .back()
             .map(String::as_str)
             .unwrap_or_else(|| context_hint(game));
-        draw_hint_bar(
-            canvas,
-            y,
-            "[H] Help [V] 3D Studio [S] Save [Q] Quit",
-            message,
-        );
+        draw_control_bar(canvas, y, message);
     }
+}
+
+/// A small gold-edged ribbon for newly earned progress, floating over the sky.
+fn draw_toast(canvas: &mut Canvas, toast: &crate::app::Toast, y: i32) {
+    draw_toast_in(canvas, 0, canvas.width(), y, toast);
+}
+
+fn draw_toast_in(
+    canvas: &mut Canvas,
+    left: i32,
+    available: i32,
+    y: i32,
+    toast: &crate::app::Toast,
+) {
+    let line = format!("{}  {} · {}", toast.icon, toast.title, toast.detail);
+    let text = clipped(&line, (available - 10).max(1) as usize);
+    let inner = text.chars().count() as i32;
+    let width = (inner + 6).min(available - 4).max(8);
+    let x = left + (available - width) / 2;
+    canvas.fill_rect(x, y, width, 1, ' ', theme::INK, theme::PAPER);
+    canvas.paint(x, y, '▐', theme::GOLD, theme::PAPER, false);
+    canvas.paint(x + width - 1, y, '▌', theme::GOLD, theme::PAPER, false);
+    canvas.text_on(x + 2, y, &text, theme::INK, theme::PAPER, true);
 }
 
 fn context_hint(game: &Game) -> &'static str {
@@ -469,22 +587,37 @@ fn draw_name_entry_full(
         color,
         reduced_motion(),
     );
-    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ TERMAGOTCHI", BAR_GOLD, BAR_BG, true);
-    canvas.center_on(
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, 0, w, 1, ' ', theme::CREAM, bg);
+    canvas.paint(0, 0, '▐', theme::GOLD, bg, false);
+    canvas.paint(w - 1, 0, '▌', theme::GOLD, bg, false);
+    canvas.text_on(2, 0, "✦", theme::GOLD, bg, true);
+    canvas.text_on(4, 0, "TERMAGOTCHI", theme::CREAM, bg, true);
+    let tag = "A little friend is on the way";
+    theme::draw_pill(
+        canvas,
+        w - 2 - theme::pill_width(tag),
         0,
-        w,
-        0,
-        "A little friend is on the way",
-        BAR_ACCENT,
-        BAR_BG,
-        false,
+        tag,
+        theme::LAVENDER_SOFT,
+        theme::LAVENDER_INK,
+        bg,
+        true,
     );
 
     let box_width = (w - 12).clamp(48, 68);
     let x = (w - box_width) / 2;
     let y = 2;
-    draw_panel(canvas, x, y, box_width, 7, PAPER, EDGE);
+    theme::draw_paper_shadow(canvas, x, y, box_width, 7);
+    draw_panel(
+        canvas,
+        x,
+        y,
+        box_width,
+        7,
+        theme::PAPER,
+        theme::rgb(0xF0B7C8),
+    );
     draw_name_fields(canvas, app, x + 1, box_width - 2, y, false);
     draw_footer_line(
         canvas,
@@ -504,13 +637,23 @@ fn draw_name_entry_compact(
     let w = canvas.width();
     let height = canvas.height();
 
-    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ TERMAGOTCHI", BAR_GOLD, BAR_BG, true);
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, 0, w, 1, ' ', theme::CREAM, bg);
+    canvas.text_on(1, 0, "✦", theme::GOLD, bg, true);
+    canvas.text_on(3, 0, "TERMAGOTCHI", theme::CREAM, bg, true);
     let right = "New friend";
-    let rx = (w - 1 - right.chars().count() as i32).max(1);
-    canvas.text_on(rx, 0, right, BAR_MUTED, BAR_BG, false);
+    theme::draw_pill(
+        canvas,
+        w - 1 - theme::pill_width(right),
+        0,
+        right,
+        theme::GOLD_SOFT,
+        theme::GOLD_INK,
+        bg,
+        true,
+    );
 
-    canvas.fill_rect(0, 1, w, 3, ' ', INK, PAPER);
+    canvas.fill_rect(0, 1, w, 3, ' ', theme::INK, theme::PAPER);
     draw_name_fields(canvas, app, 0, w, 1, true);
 
     let scene_rows = height - 5;
@@ -550,14 +693,22 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
     let title_y = if compact { y } else { y + 1 };
     let prompt_y = if compact { y + 1 } else { y + 2 };
     let input_y = if compact { y + 2 } else { y + 3 };
-    canvas.center_on(x, width, title_y, &generation, INK, PAPER, false);
+    canvas.center_on(
+        x,
+        width,
+        title_y,
+        &generation,
+        theme::INK_SOFT,
+        theme::PAPER,
+        false,
+    );
     canvas.center_on(
         x,
         width,
         prompt_y,
         "Name your pet (Enter for Mochi):",
-        INK,
-        PAPER,
+        theme::INK,
+        theme::PAPER,
         true,
     );
     canvas.center_on(
@@ -565,8 +716,8 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
         width,
         input_y,
         &format!("{}_", app.name_input),
-        rgb(0xC85C7A),
-        PAPER,
+        theme::ROSE_INK,
+        theme::PAPER,
         true,
     );
     if !compact {
@@ -575,53 +726,264 @@ fn draw_name_fields(canvas: &mut Canvas, app: &App, x: i32, width: i32, y: i32, 
         } else {
             "Type a name up to 12 letters   Enter to begin   Ctrl-C to quit"
         };
-        canvas.center_on(x, width, y + 5, hint, rgb(0x7A6A91), PAPER, false);
+        canvas.center_on(x, width, y + 5, hint, theme::INK_SOFT, theme::PAPER, false);
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Area {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
 }
 
 fn draw_help(canvas: &mut Canvas) {
     let (w, h) = (canvas.width(), canvas.height());
-    let full = w >= 72 && h >= 23;
-    canvas.fill_rect(0, 0, w, h, ' ', BAR_INK, DARK_BG);
-    canvas.text_on(2, 0, "✦ TERMAGOTCHI", BAR_GOLD, DARK_BG, true);
-    canvas.text_on(16, 0, "/ HOW TO PLAY", BAR_INK, DARK_BG, false);
-    canvas.fill_rect(1, 1, w - 2, 1, '─', DARK_RULE, DARK_BG);
-
-    if full {
-        for (index, (text, header)) in HELP_ROWS.iter().enumerate() {
-            if text.is_empty() {
-                continue;
-            }
-            let y = 3 + index as i32;
-            if *header {
-                canvas.text_on(2, y, text, BAR_GOLD, DARK_BG, true);
-            } else {
-                canvas.text_on(2, y, text, BAR_INK, DARK_BG, false);
-            }
-        }
+    canvas.fill_rect(0, 0, w, h, ' ', theme::CREAM, theme::TWILIGHT);
+    canvas.text_on(2, 0, "✦", theme::GOLD, theme::TWILIGHT, true);
+    canvas.text_on(4, 0, "HOW TO PLAY", theme::CREAM, theme::TWILIGHT, true);
+    let badge = "FIELD NOTES";
+    let bx = (w - 2 - theme::pill_width(badge)).max(20);
+    if bx > 4 + 11 + 2 {
+        theme::draw_pill(
+            canvas,
+            bx,
+            0,
+            badge,
+            theme::LAVENDER_SOFT,
+            theme::LAVENDER_INK,
+            theme::TWILIGHT,
+            true,
+        );
+    }
+    if w >= 72 && h >= 23 {
+        draw_help_full(canvas);
     } else {
-        for (index, (text, header)) in COMPACT_HELP_ROWS.iter().enumerate() {
-            let y = 2 + index as i32;
-            if y >= h - 1 {
-                break;
-            }
-            let text = clipped(text, (w - 2).max(1) as usize);
-            if *header {
-                canvas.text_on(2, y, &text, BAR_GOLD, DARK_BG, true);
-            } else {
-                canvas.text_on(2, y, &text, BAR_INK, DARK_BG, false);
-            }
-        }
+        draw_help_compact(canvas);
+    }
+    draw_help_footer(canvas, h - 1);
+}
+
+fn draw_help_full(canvas: &mut Canvas) {
+    let (w, h) = (canvas.width(), canvas.height());
+    theme::draw_ornament_rule(
+        canvas,
+        2,
+        1,
+        w - 4,
+        theme::TWILIGHT_RULE,
+        theme::GOLD,
+        theme::TWILIGHT,
+    );
+    let page_x = 2;
+    let page_y = 3;
+    let page_w = w - 4;
+    let page_h = h - 6;
+    theme::draw_paper_shadow(canvas, page_x, page_y, page_w, page_h);
+    draw_panel(
+        canvas,
+        page_x,
+        page_y,
+        page_w,
+        page_h,
+        theme::PAPER,
+        theme::rgb(0xF0B7C8),
+    );
+    let area = Area {
+        x: page_x + 1,
+        y: page_y + 1,
+        w: page_w - 2,
+        h: page_h - 2,
+    };
+    let gap = 3;
+    let col_w = (area.w - 4 - gap) / 2;
+    let left_x = area.x + 2;
+    let right_x = left_x + col_w + gap;
+
+    draw_help_section(canvas, left_x, area.y + 1, col_w, "CARE", theme::ROSE_INK);
+    let care: [(&str, &str, C); 9] = [
+        ("▲", "Meal    (1) restores satiety", theme::GOLD_INK),
+        ("★", "Treat   (2) sweet happiness", theme::ROSE_INK),
+        ("♪", "Play    (3) Catch the Stars", theme::LAVENDER_INK),
+        ("✿", "Clean   (4) freshens up", theme::MINT_INK),
+        ("☾", "Sleep   (5) restores energy", theme::LAVENDER_INK),
+        ("+", "Medicine (6) cures illness", theme::MINT_INK),
+        ("↑", "Train   (7) discipline up", theme::GOLD_INK),
+        ("♥", "Pet     (8) bond up", theme::ROSE_INK),
+        ("✦", "V Studio · J Journal · T Style", theme::LAVENDER_INK),
+    ];
+    for (index, (icon, text, color)) in care.iter().enumerate() {
+        let y = area.y + 3 + index as i32;
+        canvas.text_on(left_x, y, icon, *color, theme::PAPER, true);
+        canvas.text_on(
+            left_x + 2,
+            y,
+            &clipped(text, (col_w - 2).max(4) as usize),
+            theme::INK,
+            theme::PAPER,
+            false,
+        );
+    }
+
+    draw_help_section(canvas, right_x, area.y + 1, col_w, "LIFE", theme::MINT_INK);
+    let life = [
+        "Egg → Baby → Child → Teen",
+        "→ Adult → Elder in 48h",
+        "Spark · Dewdrop · Pebble",
+        "Care shapes the adult form.",
+        "Away needs slow down (8h).",
+        "Neglect can't kill away.",
+    ];
+    for (index, text) in life.iter().enumerate() {
+        let y = area.y + 3 + index as i32;
+        canvas.paint(right_x, y, '·', theme::GOLD_INK, theme::PAPER, true);
+        canvas.text_on(
+            right_x + 2,
+            y,
+            &clipped(text, (col_w - 2).max(4) as usize),
+            theme::INK,
+            theme::PAPER,
+            false,
+        );
+    }
+    draw_help_section(
+        canvas,
+        right_x,
+        area.y + 10,
+        col_w,
+        "SAVES",
+        theme::GOLD_INK,
+    );
+    let saves = ["Autosave on every action.", "S save · Q quit · Esc back"];
+    for (index, text) in saves.iter().enumerate() {
+        let y = area.y + 12 + index as i32;
+        canvas.paint(right_x, y, '·', theme::GOLD_INK, theme::PAPER, true);
+        canvas.text_on(
+            right_x + 2,
+            y,
+            &clipped(text, (col_w - 2).max(4) as usize),
+            theme::INK,
+            theme::PAPER,
+            false,
+        );
+    }
+
+    if area.h >= 16 {
+        theme::draw_ornament_rule(
+            canvas,
+            area.x + 2,
+            area.y + area.h - 2,
+            area.w - 4,
+            theme::PAPER_RULE,
+            theme::GOLD_INK,
+            theme::PAPER,
+        );
     }
     canvas.center_on(
-        0,
-        w,
-        h - 1,
-        "Press H, Esc or Enter to return.",
-        BAR_MUTED,
-        DARK_BG,
-        false,
+        area.x,
+        area.w,
+        area.y + area.h - 1,
+        "No streaks to lose. Wishes wait for you.",
+        theme::ROSE_INK,
+        theme::PAPER,
+        true,
     );
+}
+
+fn draw_help_compact(canvas: &mut Canvas) {
+    let (w, h) = (canvas.width(), canvas.height());
+    let page_x = 1;
+    let page_y = 1;
+    let page_w = w - 2;
+    let page_h = h - 2;
+    draw_panel(
+        canvas,
+        page_x,
+        page_y,
+        page_w,
+        page_h,
+        theme::PAPER,
+        theme::rgb(0xF0B7C8),
+    );
+    let x = page_x + 2;
+    let width = (page_w - 4).max(8) as usize;
+    let y = page_y + 1;
+    draw_help_section(canvas, x, y, page_w - 4, "CARE", theme::ROSE_INK);
+    let lines = [
+        "1 Meal  2 Treat  3 Play  4 Clean",
+        "5 Sleep  6 Medicine  7 Train  8 Pet",
+        "V Studio · J Journal · T Style · H Help",
+    ];
+    for (index, line) in lines.iter().enumerate() {
+        canvas.text_on(
+            x,
+            y + 1 + index as i32,
+            &clipped(line, width),
+            theme::INK,
+            theme::PAPER,
+            false,
+        );
+    }
+    draw_help_section(canvas, x, y + 5, page_w - 4, "LIFE", theme::MINT_INK);
+    let life = [
+        "Egg → Baby → Child → Teen",
+        "→ Adult → Elder in 48h",
+        "Spark · Dewdrop · Pebble · S save",
+    ];
+    for (index, line) in life.iter().enumerate() {
+        canvas.text_on(
+            x,
+            y + 6 + index as i32,
+            &clipped(line, width),
+            theme::INK,
+            theme::PAPER,
+            false,
+        );
+    }
+}
+
+fn draw_help_section(canvas: &mut Canvas, x: i32, y: i32, width: i32, label: &str, ink: C) {
+    canvas.paint(x, y, '◆', ink, theme::PAPER, false);
+    canvas.text_on(x + 2, y, label, ink, theme::PAPER, true);
+    let line_x = x + 3 + label.chars().count() as i32;
+    if line_x < x + width {
+        canvas.fill_rect(
+            line_x,
+            y,
+            x + width - line_x,
+            1,
+            '─',
+            theme::PAPER_RULE,
+            theme::PAPER,
+        );
+    }
+}
+
+fn draw_help_footer(canvas: &mut Canvas, y: i32) {
+    let w = canvas.width();
+    let bg = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, bg);
+    let labels = ["H", "Esc", "Enter"];
+    let mut widths = Vec::new();
+    for key in labels {
+        widths.push(key.chars().count() as i32 + 2 + 1 + 5);
+    }
+    let total = widths.iter().sum::<i32>() + 2 * (labels.len() as i32 - 1);
+    let mut x = ((w - total) / 2).max(1);
+    for key in labels {
+        x += theme::draw_key_hint(
+            canvas,
+            x,
+            y,
+            key,
+            "Close",
+            theme::KEYCAP_BG,
+            theme::KEYCAP_FG,
+            theme::CREAM_MUTED,
+            bg,
+        ) + 2;
+    }
 }
 
 fn draw_mini(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineGraphics) {
@@ -646,65 +1008,188 @@ fn draw_mini(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut EngineG
         color,
         reduced_motion(),
     );
-    draw_mini_top(canvas, mini);
+    draw_mini_top(canvas, mini, app.journal.best_score());
     if let Some(y) = legend_y {
         draw_mini_legend(canvas, y);
     }
     if let Some(y) = hint_y {
         if compact {
-            draw_footer_line(
-                canvas,
-                y,
-                "Fruit +2  Star +4  Rock -3   A/D Move  Esc Stop",
-                BAR_INK,
-                false,
-            );
+            draw_mini_tip_compact(canvas, y);
         } else {
-            draw_footer_line(
-                canvas,
-                y,
-                "A / D or arrow keys to move     Esc to stop",
-                BAR_INK,
-                false,
-            );
+            draw_mini_controls(canvas, y);
         }
     }
 }
 
-fn draw_mini_top(canvas: &mut Canvas, mini: &MiniGame) {
+fn draw_mini_top(canvas: &mut Canvas, mini: &MiniGame, best: u32) {
     let w = canvas.width();
-    canvas.fill_rect(0, 0, w, 1, ' ', BAR_INK, BAR_BG);
-    canvas.text_on(1, 0, "✦ CATCH THE STARS", BAR_GOLD, BAR_BG, true);
-    let status = if w >= 64 {
-        format!("Time {:>4.1}s   Score {}", mini.time_left(), mini.score)
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, 0, w, 1, ' ', theme::CREAM, bg);
+    canvas.paint(0, 0, '▐', theme::GOLD, bg, false);
+    canvas.paint(w - 1, 0, '▌', theme::GOLD, bg, false);
+    let title = if w >= 60 { "CATCH THE STARS" } else { "STARS" };
+    canvas.text_on(2, 0, "✦", theme::GOLD, bg, true);
+    canvas.text_on(4, 0, title, theme::CREAM, bg, true);
+
+    let wide = w >= 64;
+    let time_text = if wide {
+        format!("Time {:>4.1}s", mini.time_left())
     } else {
-        format!("{:>4.1}s  Score {}", mini.time_left(), mini.score)
+        format!("{:>4.1}s", mini.time_left())
     };
-    let sx = (w - 1 - status.chars().count() as i32).max(18);
-    canvas.text_on(sx, 0, &status, BAR_INK, BAR_BG, true);
-    if mini.time_left() < 4.0 {
-        canvas.text_on(sx - 2, 0, "!", BAR_ALERT, BAR_BG, true);
+    let score_text = if wide {
+        format!("Score {}", mini.score)
+    } else {
+        format!("{} pts", mini.score)
+    };
+    let time_len = time_text.chars().count() as i32;
+    let score_gap = if wide { 3 } else { 2 };
+    let content_w = time_len + score_gap + score_text.chars().count() as i32;
+    let cap_w = content_w + 4;
+    let left_end = 4 + title.chars().count() as i32 + 2;
+    let rx = (w - 1 - cap_w).max(left_end + 2);
+    theme::fill_capsule(canvas, rx, 0, cap_w, theme::TWILIGHT_SOFT, bg);
+    let urgent = mini.time_left() < 4.0;
+    canvas.text_on(
+        rx + 2,
+        0,
+        &time_text,
+        if urgent {
+            theme::ALERT
+        } else {
+            theme::CREAM_MUTED
+        },
+        theme::TWILIGHT_SOFT,
+        urgent,
+    );
+    canvas.text_on(
+        rx + 2 + time_len + score_gap,
+        0,
+        &score_text,
+        theme::GOLD,
+        theme::TWILIGHT_SOFT,
+        true,
+    );
+
+    let limit = rx - 2;
+    let token_gap = if wide { 2 } else { 1 };
+    let mut x = left_end;
+    if mini.combo >= 2 {
+        let text = format!("x{}", mini.combo);
+        let width = theme::pill_width(&text);
+        if x + width <= limit {
+            let pill_bg = if mini.combo >= 5 {
+                theme::ROSE
+            } else {
+                theme::LAVENDER
+            };
+            theme::draw_pill(canvas, x, 0, &text, pill_bg, theme::INK, bg, true);
+            x += width + token_gap;
+        }
+    }
+    if x + 3 <= limit {
+        let rating = mini.current_rating();
+        for index in 0..3 {
+            let filled = (index as u32) < rating;
+            let (ch, fg) = if filled {
+                ('★', theme::GOLD)
+            } else {
+                ('☆', DIM_HUD)
+            };
+            canvas.paint(x + index, 0, ch, fg, bg, filled);
+        }
+        x += 3 + token_gap;
+    }
+    if best > 0 {
+        let text = format!("Best {best}");
+        if wide {
+            let width = theme::pill_width(&text);
+            if x + width <= limit {
+                theme::draw_pill(
+                    canvas,
+                    x,
+                    0,
+                    &text,
+                    theme::TWILIGHT_SOFT,
+                    theme::CREAM_MUTED,
+                    bg,
+                    false,
+                );
+            }
+        } else if x + text.chars().count() as i32 <= limit {
+            canvas.text_on(x, 0, &text, theme::CREAM_MUTED, bg, false);
+        }
     }
 }
 
 fn draw_mini_legend(canvas: &mut Canvas, y: i32) {
     let w = canvas.width();
-    canvas.fill_rect(0, y, w, 1, ' ', BAR_INK, BAR_BG);
+    let rail = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, rail);
     let parts = [
-        ("● Fruit +2", rgb(0xFF9EC4)),
-        ("★ Star +4", BAR_GOLD),
-        ("▲ Rock -3", BAR_ALERT),
+        ("● Fruit +2", theme::ROSE_SOFT, theme::ROSE_INK),
+        ("★ Star +4", theme::GOLD_SOFT, theme::GOLD_INK),
+        ("✧ Gold +8", theme::GOLD, theme::INK),
+        ("▲ Rock -3", theme::LAVENDER_SOFT, theme::INK_SOFT),
     ];
-    let gap = 5;
+    let gap = 2;
     let total: i32 = parts
         .iter()
-        .map(|(text, _)| text.chars().count() as i32)
+        .map(|(text, _, _)| theme::pill_width(text))
         .sum::<i32>()
         + gap * (parts.len() as i32 - 1);
     let mut x = ((w - total) / 2).max(1);
+    for (text, bg, fg) in parts {
+        let width = theme::draw_pill(canvas, x, y, text, bg, fg, rail, true);
+        x += width + gap;
+    }
+}
+
+fn draw_mini_controls(canvas: &mut Canvas, y: i32) {
+    let w = canvas.width();
+    let bg = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, bg);
+    let total = 36;
+    let mut x = ((w - total) / 2).max(1);
+    for key in ["A", "D"] {
+        x += theme::draw_keycap(canvas, x, y, key, theme::KEYCAP_BG, theme::KEYCAP_FG, bg) + 1;
+    }
+    canvas.text_on(x, y, "or", theme::CREAM_MUTED, bg, false);
+    x += 3;
+    for key in ["←", "→"] {
+        x += theme::draw_keycap(canvas, x, y, key, theme::KEYCAP_BG, theme::KEYCAP_FG, bg) + 1;
+    }
+    canvas.text_on(x, y, "Move", theme::CREAM_MUTED, bg, false);
+    x += 7;
+    x += theme::draw_keycap(canvas, x, y, "Esc", theme::KEYCAP_BG, theme::KEYCAP_FG, bg) + 1;
+    canvas.text_on(x, y, "Stop", theme::CREAM_MUTED, bg, false);
+}
+
+fn draw_mini_tip_compact(canvas: &mut Canvas, y: i32) {
+    let w = canvas.width();
+    let bg = theme::TWILIGHT_DEEP;
+    canvas.fill_rect(0, y, w, 1, ' ', theme::CREAM, bg);
+    let parts: [(&str, C); 11] = [
+        ("●+2", theme::ROSE),
+        ("  ", theme::CREAM_MUTED),
+        ("★+4", theme::GOLD),
+        ("  ", theme::CREAM_MUTED),
+        ("✧+8", theme::GOLD),
+        ("  ", theme::CREAM_MUTED),
+        ("▲-3", theme::LAVENDER),
+        ("   ", theme::CREAM_MUTED),
+        ("A/D Move", theme::CREAM),
+        ("  ", theme::CREAM_MUTED),
+        ("Esc Stop", theme::CREAM_MUTED),
+    ];
+    let total: i32 = parts
+        .iter()
+        .map(|(text, _)| text.chars().count() as i32)
+        .sum();
+    let mut x = ((w - total) / 2).max(1);
     for (text, color) in parts {
-        canvas.text_on(x, y, text, color, BAR_BG, true);
-        x += text.chars().count() as i32 + gap;
+        canvas.text_on(x, y, text, color, bg, true);
+        x += text.chars().count() as i32;
     }
 }
 
@@ -734,22 +1219,35 @@ fn draw_dead_full(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut En
         color,
         reduced_motion(),
     );
-    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
-    canvas.text_on(1, 0, "✦ TERMAGOTCHI", BAR_GOLD, BAR_BG, true);
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, 0, w, 1, ' ', theme::CREAM, bg);
+    canvas.paint(0, 0, '▐', theme::GOLD, bg, false);
+    canvas.paint(w - 1, 0, '▌', theme::GOLD, bg, false);
+    canvas.text_on(2, 0, "✦", theme::GOLD, bg, true);
+    canvas.text_on(4, 0, "TERMAGOTCHI", theme::CREAM, bg, true);
     canvas.center_on(
         0,
         w,
         0,
         &format!("Remembering {}", game.name),
-        BAR_ACCENT,
-        BAR_BG,
+        theme::GOLD,
+        bg,
         true,
     );
 
     let box_width = (w - 12).clamp(52, 72);
     let x = (w - box_width) / 2;
     let y = 2;
-    draw_panel(canvas, x, y, box_width, 6, PAPER, EDGE);
+    theme::draw_paper_shadow(canvas, x, y, box_width, 6);
+    draw_panel(
+        canvas,
+        x,
+        y,
+        box_width,
+        6,
+        theme::PAPER,
+        theme::rgb(0xF0B7C8),
+    );
     canvas.center_on(
         x + 1,
         box_width - 2,
@@ -810,21 +1308,23 @@ fn draw_dead_compact(canvas: &mut Canvas, app: &App, color: bool, graphics: &mut
     let game = app.game();
     let w = canvas.width();
     let height = canvas.height();
-    canvas.fill_rect(0, 0, w, 1, ' ', BAR_GOLD, BAR_BG);
+    let bg = theme::TWILIGHT;
+    canvas.fill_rect(0, 0, w, 1, ' ', theme::CREAM, bg);
+    canvas.text_on(1, 0, "✦", theme::GOLD, bg, true);
     canvas.center_on(
         0,
         w,
         0,
         &clipped(
             &format!("Remembering {}", game.name),
-            (w - 2).max(1) as usize,
+            (w - 6).max(1) as usize,
         ),
-        BAR_ACCENT,
-        BAR_BG,
+        theme::GOLD,
+        bg,
         true,
     );
 
-    canvas.fill_rect(0, 1, w, 2, ' ', INK, PAPER);
+    canvas.fill_rect(0, 1, w, 2, ' ', theme::INK, theme::PAPER);
     let lived = format!(
         "{} lived {} and reached the {} stage.",
         game.name,
@@ -1107,15 +1607,24 @@ fn draw_confirm(canvas: &mut Canvas, app: &App) {
     let box_height = 7;
     let x = (w - box_width) / 2;
     let y = (h - box_height) / 2;
-    draw_panel(canvas, x, y, box_width, box_height, PAPER, EDGE);
+    theme::draw_paper_shadow(canvas, x, y, box_width, box_height);
+    draw_panel(
+        canvas,
+        x,
+        y,
+        box_width,
+        box_height,
+        theme::PAPER,
+        theme::rgb(0xF0B7C8),
+    );
 
     canvas.center_on(
         x + 1,
         box_width - 2,
         y + 1,
         "Quit Termagotchi?",
-        rgb(0xC85C7A),
-        PAPER,
+        theme::ROSE_INK,
+        theme::PAPER,
         true,
     );
     let subtitle = if app.has_game {
@@ -1123,14 +1632,30 @@ fn draw_confirm(canvas: &mut Canvas, app: &App) {
     } else {
         "No pet has been created yet."
     };
-    canvas.center_on(x + 1, box_width - 2, y + 2, subtitle, INK, PAPER, false);
+    canvas.center_on(
+        x + 1,
+        box_width - 2,
+        y + 2,
+        subtitle,
+        theme::INK,
+        theme::PAPER,
+        false,
+    );
 
     let actions = if app.has_game {
         "[Y] Save and quit      [N] Keep playing"
     } else {
         "[Y] Quit      [N] Go back"
     };
-    canvas.center_on(x + 1, box_width - 2, y + 4, actions, INK, PAPER, true);
+    canvas.center_on(
+        x + 1,
+        box_width - 2,
+        y + 4,
+        actions,
+        theme::INK,
+        theme::PAPER,
+        true,
+    );
 }
 
 #[cfg(test)]

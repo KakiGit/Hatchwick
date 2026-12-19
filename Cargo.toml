@@ -20,6 +20,11 @@ name = "record-demo"
 path = "src/bin/record_demo.rs"
 required-features = ["demo-recorder"]
 
+[[bin]]
+name = "record-styles"
+path = "src/bin/record_styles.rs"
+required-features = ["demo-recorder"]
+
 [dependencies]
 termforge = "0.1"
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }

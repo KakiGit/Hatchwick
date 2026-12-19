@@ -7,15 +7,18 @@ use crossterm::event::{
 };
 
 use crate::clock::Delta;
-use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span};
+use crate::game::journal::{BADGES, GUIDE_LOOKS, Journal, JournalEvent, WISH_SLOTS, find_badge};
+use crate::game::{Action, Event, Game, MiniGame, MiniSummary, format_span, star_bar};
+use crate::prefs::UiPrefs;
 use crate::store::{LoadOutcome, Saved, Store};
 use crate::studio::StudioState;
-use crate::ui::{self, Canvas};
+use crate::ui::{self, Canvas, SkinId};
 use termforge::{DirectionInput, EngineGraphics, ShellGame};
 
 pub(crate) const LOG_LIMIT: usize = 3;
 const AUTOSAVE_SECS: f64 = 30.0;
 const MESSAGE_FRESH_SECS: f64 = 3.5;
+const TOAST_SECS: f64 = 3.0;
 const MAX_NAME_LEN: usize = 12;
 const DEFAULT_NAME: &str = "Mochi";
 const MINI_HOLD_STEP: f64 = 0.075;
@@ -27,9 +30,86 @@ pub enum Mode {
     Help,
     ConfirmQuit,
     MiniGame,
+    MiniResult,
     Recover,
     Dead,
     Studio,
+    Journal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalTab {
+    Badges,
+    Guide,
+    Album,
+    Wishes,
+}
+
+impl JournalTab {
+    pub const ORDER: [Self; 4] = [Self::Badges, Self::Guide, Self::Album, Self::Wishes];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Badges => "Badges",
+            Self::Guide => "Guide",
+            Self::Album => "Album",
+            Self::Wishes => "Wishes",
+        }
+    }
+
+    fn step(self, delta: i32) -> Self {
+        let Some(index) = Self::ORDER.iter().position(|&tab| tab == self) else {
+            return Self::Badges;
+        };
+        Self::ORDER[(index as i32 + delta).rem_euclid(Self::ORDER.len() as i32) as usize]
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct JournalView {
+    pub tab: JournalTab,
+    pub badge: usize,
+    pub guide: usize,
+    pub album: usize,
+    pub wish: usize,
+}
+
+impl Default for JournalView {
+    fn default() -> Self {
+        Self {
+            tab: JournalTab::Badges,
+            badge: 0,
+            guide: 0,
+            album: 0,
+            wish: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    pub icon: &'static str,
+    pub title: String,
+    pub detail: String,
+}
+
+impl Toast {
+    pub fn line(&self) -> String {
+        format!("{} {} · {}", self.icon, self.title, self.detail)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StylePicker {
+    original: SkinId,
+}
+
+pub(crate) struct ResultView {
+    pub summary: MiniSummary,
+    pub rating: u32,
+    pub new_best: bool,
+    pub notes: Vec<Toast>,
+    pub field: MiniGame,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +187,13 @@ pub struct App {
     pub(crate) night: f64,
     pub(crate) effect: Option<Effect>,
     pub(crate) studio: StudioState,
+    pub(crate) journal: Journal,
+    pub(crate) journal_view: JournalView,
+    pub(crate) frame_skin: SkinId,
+    style_picker: Option<StylePicker>,
+    pub(crate) toasts: VecDeque<Toast>,
+    pub(crate) toast_age: f64,
+    pub(crate) mini_result: Option<ResultView>,
     reliable_release: bool,
     holds: DirectionInput,
     mini_step_timer: f64,
@@ -117,6 +204,7 @@ pub struct App {
 
 impl App {
     pub fn new(store: Store, now: u64, seed: u64) -> Self {
+        let prefs = UiPrefs::load(store.path());
         let mut app = Self {
             game: Game::new(DEFAULT_NAME, 1, seed),
             mode: Mode::NameEntry,
@@ -134,6 +222,13 @@ impl App {
             night: 0.0,
             effect: None,
             studio: StudioState::new(),
+            journal: Journal::new(),
+            journal_view: JournalView::default(),
+            frame_skin: prefs.frame_skin,
+            style_picker: None,
+            toasts: VecDeque::new(),
+            toast_age: 0.0,
+            mini_result: None,
             reliable_release: true,
             holds: DirectionInput::new(),
             mini_step_timer: 0.0,
@@ -180,6 +275,14 @@ impl App {
         &self.messages
     }
 
+    pub(crate) fn frame_skin(&self) -> SkinId {
+        self.frame_skin
+    }
+
+    pub(crate) fn style_picker_open(&self) -> bool {
+        self.style_picker.is_some()
+    }
+
     /// The newest message while it is fresh enough to show as a toast.
     pub(crate) fn recent_message(&self) -> Option<&str> {
         if self.message_age < MESSAGE_FRESH_SECS {
@@ -206,6 +309,7 @@ impl App {
         self.anim_time += dt;
         self.message_age += dt;
         self.advance_effect(dt);
+        self.advance_toast(dt);
         self.update_night(dt);
         if self.mode == Mode::MiniGame {
             self.tick_mini(dt, now);
@@ -239,7 +343,10 @@ impl App {
         if self.mode == Mode::MiniGame {
             self.abort_mini(now);
         }
-        if self.mode == Mode::Studio {
+        let had_result = self.mini_result.take().is_some();
+        if matches!(self.mode, Mode::Studio | Mode::Journal)
+            || (had_result && self.mode == Mode::MiniResult)
+        {
             self.holds.clear();
             self.mode = Mode::Active;
         }
@@ -272,6 +379,17 @@ impl App {
         }
     }
 
+    fn advance_toast(&mut self, dt: f64) {
+        if self.mode != Mode::Active || self.toasts.is_empty() {
+            return;
+        }
+        self.toast_age += dt;
+        if self.toast_age >= TOAST_SECS {
+            self.toasts.pop_front();
+            self.toast_age = 0.0;
+        }
+    }
+
     fn night_target(&self) -> f64 {
         f64::from(self.has_game && self.game.alive && self.game.asleep)
     }
@@ -289,7 +407,10 @@ impl App {
     fn simulating(&self) -> bool {
         self.has_game
             && self.game.alive
-            && matches!(self.mode, Mode::Active | Mode::Help | Mode::ConfirmQuit)
+            && matches!(
+                self.mode,
+                Mode::Active | Mode::Help | Mode::ConfirmQuit | Mode::Journal
+            )
     }
 
     fn tick_mini(&mut self, dt: f64, now: u64) {
@@ -320,7 +441,7 @@ impl App {
     }
 
     fn finish_mini(&mut self, summary: MiniSummary, now: u64) {
-        self.mini = None;
+        let field = self.mini.take();
         self.holds.clear();
         self.mode = if self.game.alive {
             Mode::Active
@@ -330,10 +451,27 @@ impl App {
         if !self.game.alive {
             return;
         }
+        let previous_best = self.journal.best_score();
         let events = self.game.finish_play(summary.score, summary.completed);
         self.record_events(events);
+        self.journal.record_play(&summary);
+        let progress = self.journal.refresh();
+        let notes = self.progress_toasts(progress);
         if summary.completed {
-            self.effect = Some(Effect::new(EffectKind::Play));
+            if let Some(field) = field {
+                let score = u32::try_from(summary.score.max(0)).unwrap_or(u32::MAX);
+                self.effect = Some(Effect::new(EffectKind::Play));
+                self.mini_result = Some(ResultView {
+                    summary,
+                    rating: summary.rating(),
+                    new_best: score > previous_best,
+                    notes,
+                    field,
+                });
+                self.mode = Mode::MiniResult;
+            }
+        } else {
+            self.queue_progress(notes);
         }
         self.autosave = 0.0;
         self.save_now(now);
@@ -345,6 +483,17 @@ impl App {
             self.finish_mini(summary, now);
         } else {
             self.mode = Mode::Active;
+        }
+    }
+
+    fn close_result(&mut self) {
+        self.mini_result = None;
+        if self.mode == Mode::MiniResult {
+            self.mode = if self.game.alive {
+                Mode::Active
+            } else {
+                Mode::Dead
+            };
         }
     }
 
@@ -377,9 +526,11 @@ impl App {
             Mode::Help => self.key_help(key),
             Mode::ConfirmQuit => self.key_confirm(key, now),
             Mode::MiniGame => self.key_mini(key, fresh_press, now),
+            Mode::MiniResult => self.key_result(key),
             Mode::Recover => self.key_recover(key, now),
             Mode::Dead => self.key_dead(key),
             Mode::Studio => self.key_studio(key),
+            Mode::Journal => self.key_journal(key),
         }
     }
 
@@ -394,7 +545,21 @@ impl App {
             }
             Mode::Active => {
                 if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-                    self.click_action(mouse.column, mouse.row, width, height, now);
+                    if self.style_picker.is_some() {
+                        if let Some(skin) =
+                            ui::style_picker_skin_at(width, height, mouse.column, mouse.row)
+                        {
+                            self.frame_skin = skin;
+                            self.commit_style();
+                        }
+                    } else {
+                        self.click_action(mouse.column, mouse.row, width, height, now);
+                    }
+                }
+            }
+            Mode::MiniResult => {
+                if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                    self.close_result();
                 }
             }
             _ => {}
@@ -402,22 +567,10 @@ impl App {
     }
 
     fn click_action(&mut self, column: u16, row: u16, width: u16, height: u16, now: u64) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        let compact = width < 64 || height < 15;
-        let bottom_row = if compact { height - 1 } else { height - 2 };
-        let offset = if row == 0 {
-            0
-        } else if row == bottom_row {
-            4
-        } else {
+        let Some(index) = ui::action_at(self.frame_skin, width, height, column, row) else {
             return;
         };
-        let column = u32::from(column.min(width - 1));
-        let width = u32::from(width);
-        let slot = (column * 4 / width).min(3) as usize;
-        match offset + slot {
+        match index {
             0 => self.care(Action::Meal, now),
             1 => self.care(Action::Treat, now),
             2 => self.start_mini(),
@@ -476,9 +629,55 @@ impl App {
     }
 
     fn key_active(&mut self, key: KeyEvent, now: u64) {
+        if self.style_picker.is_some() {
+            self.key_style_picker(key);
+            return;
+        }
         if let KeyCode::Char(ch) = key.code {
             self.active_char(ch.to_ascii_lowercase(), now);
         }
+    }
+
+    fn key_style_picker(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('a' | 'A' | 'w' | 'W') => {
+                self.frame_skin = self.frame_skin.step(-1);
+            }
+            KeyCode::Right
+            | KeyCode::Down
+            | KeyCode::Tab
+            | KeyCode::Char('d' | 'D' | 's' | 'S') => {
+                self.frame_skin = self.frame_skin.step(1);
+            }
+            KeyCode::Enter => self.commit_style(),
+            KeyCode::Esc => {
+                if let Some(picker) = self.style_picker.take() {
+                    self.frame_skin = picker.original;
+                }
+            }
+            KeyCode::Char(ch @ '1'..='6') => {
+                let index = ch as usize - '1' as usize;
+                self.frame_skin = SkinId::ALL[index];
+            }
+            _ => {}
+        }
+    }
+
+    fn open_style_picker(&mut self) {
+        self.holds.clear();
+        self.style_picker = Some(StylePicker {
+            original: self.frame_skin,
+        });
+    }
+
+    fn commit_style(&mut self) {
+        let prefs = UiPrefs {
+            frame_skin: self.frame_skin,
+        };
+        if let Err(error) = prefs.save(self.store.path()) {
+            self.log(format!("Could not save style preference: {error}"));
+        }
+        self.style_picker = None;
     }
 
     fn active_char(&mut self, ch: char, now: u64) {
@@ -492,6 +691,8 @@ impl App {
             '7' => self.care(Action::Train, now),
             '8' => self.care(Action::Pet, now),
             'v' => self.open_studio(),
+            'j' => self.open_journal(),
+            't' => self.open_style_picker(),
             'h' | '?' => self.mode = Mode::Help,
             's' => self.manual_save(now),
             'q' => self.open_confirm(),
@@ -503,6 +704,70 @@ impl App {
         self.holds.clear();
         self.studio.reset_camera();
         self.mode = Mode::Studio;
+    }
+
+    fn open_journal(&mut self) {
+        self.holds.clear();
+        self.mode = Mode::Journal;
+    }
+
+    fn key_journal(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('j' | 'J') => self.mode = Mode::Active,
+            KeyCode::Left | KeyCode::Char('a' | 'A') => {
+                self.switch_journal_tab(self.journal_view.tab.step(-1));
+            }
+            KeyCode::Right | KeyCode::Tab | KeyCode::Char('d' | 'D') => {
+                self.switch_journal_tab(self.journal_view.tab.step(1));
+            }
+            KeyCode::BackTab => self.switch_journal_tab(self.journal_view.tab.step(-1)),
+            KeyCode::Up | KeyCode::Char('w' | 'W') => self.move_journal_selection(-1),
+            KeyCode::Down | KeyCode::Char('s' | 'S') => self.move_journal_selection(1),
+            KeyCode::Char('1') => self.switch_journal_tab(JournalTab::Badges),
+            KeyCode::Char('2') => self.switch_journal_tab(JournalTab::Guide),
+            KeyCode::Char('3') => self.switch_journal_tab(JournalTab::Album),
+            KeyCode::Char('4') => self.switch_journal_tab(JournalTab::Wishes),
+            KeyCode::Char('q' | 'Q') => self.open_confirm(),
+            _ => {}
+        }
+    }
+
+    fn switch_journal_tab(&mut self, tab: JournalTab) {
+        self.journal_view.tab = tab;
+        if tab == JournalTab::Album {
+            self.journal_view.album = self
+                .journal_view
+                .album
+                .min(self.journal.keepsakes.len().saturating_sub(1));
+        }
+    }
+
+    fn move_journal_selection(&mut self, delta: i32) {
+        let count = match self.journal_view.tab {
+            JournalTab::Badges => BADGES.len(),
+            JournalTab::Guide => GUIDE_LOOKS,
+            JournalTab::Album => self.journal.keepsakes.len(),
+            JournalTab::Wishes => WISH_SLOTS,
+        };
+        if count == 0 {
+            return;
+        }
+        let step =
+            |index: usize| -> usize { (index as i32 + delta).rem_euclid(count as i32) as usize };
+        match self.journal_view.tab {
+            JournalTab::Badges => self.journal_view.badge = step(self.journal_view.badge),
+            JournalTab::Guide => self.journal_view.guide = step(self.journal_view.guide),
+            JournalTab::Album => self.journal_view.album = step(self.journal_view.album),
+            JournalTab::Wishes => self.journal_view.wish = step(self.journal_view.wish),
+        }
+    }
+
+    fn key_result(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Esc => self.close_result(),
+            KeyCode::Char('q' | 'Q') => self.open_confirm(),
+            _ => {}
+        }
     }
 
     fn care(&mut self, action: Action, now: u64) {
@@ -522,8 +787,11 @@ impl App {
         let before = snapshot(&self.game);
         let events = self.game.apply(action);
         let changed = snapshot(&self.game) != before;
-        if changed && let Some(kind) = EffectKind::from_action(action) {
-            self.effect = Some(Effect::new(kind));
+        if changed {
+            self.journal.record_care(action);
+            if let Some(kind) = EffectKind::from_action(action) {
+                self.effect = Some(Effect::new(kind));
+            }
         }
         self.record_events(events);
         self.autosave = 0.0;
@@ -594,10 +862,13 @@ impl App {
                 }
             }
             KeyCode::Char('n' | 'N') => {
-                let generation = self
-                    .recovery_backup
-                    .take()
+                let backup = self.recovery_backup.take();
+                let generation = backup
+                    .as_ref()
                     .map_or(1, |saved| saved.game.generation.saturating_add(1));
+                if let Some(saved) = backup {
+                    self.journal = saved.journal;
+                }
                 self.has_game = false;
                 self.begin_name_entry(generation);
             }
@@ -624,8 +895,9 @@ impl App {
 
     fn cancel_confirm(&mut self) {
         let target = self.confirm_return;
-        let died_in_background =
-            self.has_game && !self.game.alive && matches!(target, Mode::Active | Mode::Help);
+        let died_in_background = self.has_game
+            && !self.game.alive
+            && matches!(target, Mode::Active | Mode::Help | Mode::Journal);
         self.mode = if died_in_background {
             Mode::Dead
         } else {
@@ -635,7 +907,7 @@ impl App {
 
     fn confirm_quit(&mut self, now: u64) {
         if self.has_game
-            && let Err(error) = self.store.save(&self.game, now)
+            && let Err(error) = self.store.save(&self.game, &self.journal, now)
         {
             self.exit_warning = Some(format!("Could not save before quitting: {error}"));
         }
@@ -646,9 +918,13 @@ impl App {
         self.mode = Mode::NameEntry;
         self.name_generation = generation.max(1);
         self.name_input.clear();
+        self.style_picker = None;
         self.mini = None;
+        self.mini_result = None;
         self.holds.clear();
         self.effect = None;
+        self.toasts.clear();
+        self.toast_age = 0.0;
         self.night = 0.0;
     }
 
@@ -665,6 +941,7 @@ impl App {
         self.game = Game::new(name, generation, seed);
         self.has_game = true;
         self.mini = None;
+        self.mini_result = None;
         self.holds.clear();
         self.mode = Mode::Active;
         self.autosave = 0.0;
@@ -674,14 +951,24 @@ impl App {
         self.recovery_backup = None;
         self.recovery_message.clear();
         self.messages.clear();
+        self.toasts.clear();
+        self.toast_age = 0.0;
+        self.journal.reach_generation(generation);
         self.log(format!(
             "A new egg appeared! Keep {name} warm for a minute."
         ));
+        let progress = self.journal.refresh();
+        let notes = self.progress_toasts(progress);
+        self.queue_progress(notes);
         self.save_now(now);
     }
 
     fn resume(&mut self, saved: Saved, now: u64, prefix: Option<&str>) {
-        let Saved { mut game, saved_at } = saved;
+        let Saved {
+            mut game,
+            journal,
+            saved_at,
+        } = saved;
         let away = now.saturating_sub(saved_at);
         let events = if away > 0 {
             game.advance_offline(away as f64)
@@ -690,13 +977,17 @@ impl App {
         };
 
         self.game = game;
+        self.journal = journal;
         self.has_game = true;
         self.mini = None;
+        self.mini_result = None;
         self.holds.clear();
         self.autosave = 0.0;
         self.effect = None;
         self.night = self.night_target();
         self.messages.clear();
+        self.toasts.clear();
+        self.toast_age = 0.0;
         self.mode = if self.game.alive {
             Mode::Active
         } else {
@@ -721,24 +1012,69 @@ impl App {
     }
 
     fn record_events(&mut self, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
+        }
         let name = self.game.name.clone();
+        let mut died = false;
         for event in events {
-            let died = matches!(event, Event::Died(_));
-            let celebration = match event {
+            let celebration = match &event {
                 Event::Hatched => Some(EffectKind::Hatch),
                 Event::Evolved(_) => Some(EffectKind::Evolve),
                 _ => None,
             };
             self.log(event.describe(&name));
+            self.journal.record_event(&event, &self.game);
             if let Some(kind) = celebration {
                 self.effect = Some(Effect::new(kind));
             }
-            if died {
+            if matches!(event, Event::Died(_)) {
+                died = true;
                 self.mini = None;
+                self.mini_result = None;
                 self.effect = None;
                 self.mode = Mode::Dead;
             }
         }
+        let progress = self.journal.refresh();
+        if died {
+            self.toasts.clear();
+            self.toast_age = 0.0;
+        } else {
+            let notes = self.progress_toasts(progress);
+            self.queue_progress(notes);
+        }
+    }
+
+    fn progress_toasts(&self, events: Vec<JournalEvent>) -> Vec<Toast> {
+        events
+            .into_iter()
+            .map(|event| match event {
+                JournalEvent::BadgeUnlocked { badge, tier } => {
+                    let def = find_badge(badge).expect("known badge");
+                    let stars = star_bar(u32::from(tier) + 1);
+                    Toast {
+                        icon: def.icon,
+                        title: "Badge unlocked".to_string(),
+                        detail: format!("{} {}", def.name, stars),
+                    }
+                }
+                JournalEvent::WishCompleted { kind, xp } => Toast {
+                    icon: "✧",
+                    title: "Wish fulfilled".to_string(),
+                    detail: format!("{} · +{} XP", kind.def().title, xp),
+                },
+                JournalEvent::LevelUp { level } => Toast {
+                    icon: "✦",
+                    title: format!("Hearth Level {level}"),
+                    detail: self.journal.hearth().title.to_string(),
+                },
+            })
+            .collect()
+    }
+
+    fn queue_progress(&mut self, toasts: Vec<Toast>) {
+        self.toasts.extend(toasts);
     }
 
     fn log(&mut self, text: impl Into<String>) {
@@ -753,7 +1089,7 @@ impl App {
         if !self.has_game {
             return true;
         }
-        match self.store.save(&self.game, now) {
+        match self.store.save(&self.game, &self.journal, now) {
             Ok(()) => true,
             Err(error) => {
                 self.log(format!("Save failed: {error}"));

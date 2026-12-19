@@ -12,6 +12,8 @@ Cell rasterization, fonts, ribbon art, and ffmpeg encoding come from the shared
 from __future__ import annotations
 
 import argparse
+import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,9 +27,6 @@ from termrec import (
     RibbonSpec,
     TimedRibbon,
     contact_sheet,
-    draw_ribbon_frame,
-    ease_out_cubic,
-    encode_gif,
     load_capture,
     make_schedule,
 )
@@ -62,9 +61,6 @@ ROOT = HERE.parents[1]
 DEFAULT_FRAMES = ROOT / "target" / "demo-frames"
 DEFAULT_OUT = ROOT / "assets" / "termagotchi.gif"
 DEFAULT_PREVIEW = ROOT / "target" / "demo-preview"
-
-FORM_FLASH = (1.0, 0.66, 0.36, 0.14)  # four-frame soft flash when adult forms swap
-
 
 # ── Outro card ─────────────────────────────────────────────────────────────
 @dataclass
@@ -188,28 +184,74 @@ def render_outro_card() -> OutroArt:
 # ── Timeline / ribbon schedule ─────────────────────────────────────────────
 def build_schedule(marks: dict[str, int], frames: int, fps: int) -> list[TimedRibbon]:
     sec = lambda s: round(s * fps)  # noqa: E731
-    start, hatch, child, teen = marks["start"], marks["hatch"], marks["child"], marks["teen"]
+    title, hatch, feed, cuddle = marks["title"], marks["hatch"], marks["feed"], marks["cuddle"]
+    child, clean, teen = marks["child"], marks["clean"], marks["teen"]
     play, play_done, adult = marks["play"], marks["play_done"], marks["adult"]
     spark, dewdrop, pebble = marks["form_spark"], marks["form_dewdrop"], marks["form_pebble"]
-    elder, night, sunrise = marks["elder"], marks["night"], marks["sunrise"]
+    elder, pat, night, sunrise = marks["elder"], marks["pat"], marks["night"], marks["sunrise"]
     outro = marks["outro"]
+    egg_caption = title + sec(0.96)
+    result = min(play_done + sec(0.24), adult)
 
     raw: list[tuple[int, int, RibbonSpec]] = [
+        # Hook: five looks, one continuous stroll, a cut on every beat.
         (
-            start,
-            start + sec(1.08),
+            marks["look_classic"],
+            marks["look_ember"],
+            RibbonSpec("One pet. Five looks.", "Classic + Meadow Mint · fit 1 of 5", GREEN),
+        ),
+        (
+            marks["look_ember"],
+            marks["look_tide"],
+            RibbonSpec("Ember", "Honey Sun shell · fit 2 of 5", GOLD),
+        ),
+        (
+            marks["look_tide"],
+            marks["look_sprout"],
+            RibbonSpec("Tide", "Sky Scout shell · fit 3 of 5", BLUE),
+        ),
+        (
+            marks["look_sprout"],
+            marks["look_floaty"],
+            RibbonSpec("Sprout", "Berry Pop shell · fit 4 of 5", PINK),
+        ),
+        (
+            marks["look_floaty"],
+            title,
+            RibbonSpec("Floaty", "Twilight Plum shell · fit 5 of 5", LAVENDER),
+        ),
+        (
+            title,
+            egg_caption,
             RibbonSpec("Termagotchi", "A cozy pixel companion for your terminal", GOLD),
         ),
-        (start + sec(1.12), hatch, RibbonSpec("Egg", "1 min · stage 1 of 6", PEACH)),
-        (hatch, hatch + sec(1.75), RibbonSpec("Baby", "10 min · stage 2 of 6", PINK)),
-        (child, child + sec(1.70), RibbonSpec("Child", "1 hr · stage 3 of 6", LAVENDER)),
-        (teen, play, RibbonSpec("Teen", "4 hrs · stage 4 of 6", TEAL)),
-        (play, play_done + sec(0.28), RibbonSpec("Play time", "Catch the Stars!", GOLD)),
-        (adult, spark, RibbonSpec("Adult", "24 hrs · 3 adult forms", GOLD)),
+        (
+            egg_caption,
+            hatch,
+            RibbonSpec("Egg", "1 min · stage 1 of 6 · about to hatch", PEACH),
+        ),
+        (hatch, feed, RibbonSpec("Baby", "10 min · stage 2 of 6 · say hello", PINK)),
+        (feed, cuddle, RibbonSpec("Meal time", "Snacks, crumbs & happy hearts", GOLD)),
+        (cuddle, child, RibbonSpec("Cuddle time", "Pets, treats & growing bond", PINK)),
+        (child, clean, RibbonSpec("Child", "1 hr · stage 3 of 6 · evolve!", LAVENDER)),
+        (clean, teen, RibbonSpec("Bubble bath", "Scrub away the grime", TEAL)),
+        (teen, play, RibbonSpec("Teen", "4 hrs · stage 4 of 6 · play to grow", TEAL)),
+        (
+            play,
+            result,
+            RibbonSpec("Catch the Stars", "Mini-game · catch fruit, dodge rocks", GOLD),
+        ),
+        (
+            result,
+            adult,
+            RibbonSpec("Play time", "Collect stars, build combos, cheer up", GOLD),
+        ),
+        (adult, spark, RibbonSpec("Adult", "24 hrs · stage 5 of 6 · three forms", GOLD)),
         (spark, dewdrop, RibbonSpec("Spark", "Adult form · 1 of 3", AMBER)),
         (dewdrop, pebble, RibbonSpec("Dewdrop", "Adult form · 2 of 3", GREEN)),
-        (pebble, min(pebble + sec(1.25), elder), RibbonSpec("Pebble", "Adult form · 3 of 3", BLUE)),
-        (elder, elder + sec(1.52), RibbonSpec("Elder", "48 hrs · stage 6 of 6", GOLD)),
+        (pebble, elder, RibbonSpec("Pebble", "Adult form · 3 of 3", BLUE)),
+        (elder, pat, RibbonSpec("Elder", "48 hrs · stage 6 of 6 · golden years", GOLD)),
+        (pat, night, RibbonSpec("Gentle pat", "A little love for a long life", PINK)),
         (
             night + sec(0.32),
             sunrise - sec(0.08),
@@ -234,86 +276,103 @@ class Compositor(BaseCompositor):
     def compose(self, index: int) -> Image.Image:
         image = self.base(index).convert("RGBA")
 
-        # A tiny pastel flash softens the instant sprite swap between the three
-        # adult forms (they share one stage, so the game swaps art directly).
-        for name, strength in (("form_spark", 0.26), ("form_dewdrop", 0.30), ("form_pebble", 0.30)):
-            mark = self.marks.get(name)
-            if mark is None:
-                continue
-            age = index - mark
-            if 0 <= age < len(FORM_FLASH):
-                alpha = round(255 * strength * FORM_FLASH[age])
-                if alpha > 0:
-                    image = Image.alpha_composite(
-                        image, Image.new("RGBA", image.size, (255, 252, 246, alpha))
-                    )
-
         # Outro veil + card sit above the game, below nothing else.
         outro_start = self.marks["outro"]
         end = self.marks.get("end", self.total)
         if outro_start <= index < end:
-            length = end - outro_start
-            local = index - outro_start
-            fade_in = max(1, round(self.fps * 0.30))
-            fade_out = max(1, round(self.fps * 0.28))
-            if local < fade_in:
-                a = ease_out_cubic((local + 1) / fade_in)
-                appear = a
-            elif local >= length - 1 - fade_out:
-                # Fade all the way to zero on the final frame for a clean loop.
-                a = (length - 1 - local) / fade_out
-                appear = 1.0
-            else:
-                a = 1.0
-                appear = 1.0
-            if a > 0.0:
-                veil = Image.new("RGBA", image.size, (*PLUM_VEIL, 0))
-                veil.putalpha(round(148 * a))
-                image = Image.alpha_composite(image, veil)
-                art = self.outro_art
-                scale = 0.965 + 0.035 * appear
-                offset_y = round((1.0 - appear) * 12)
-                card = art.image
-                if scale < 0.999:
-                    nw, nh = round(card.width * scale), round(card.height * scale)
-                    card = card.resize((nw, nh), Image.Resampling.LANCZOS)
-                alpha = card.getchannel("A").point(lambda v, a=a: round(v * a))
-                card.putalpha(alpha)
-                px = round((self.width - card.width) / 2)
-                py = round((self.height - card.height) / 2) - offset_y
-                image.alpha_composite(card, (px, py))
+            veil = Image.new("RGBA", image.size, (*PLUM_VEIL, 148))
+            image = Image.alpha_composite(image, veil)
+            art = self.outro_art
+            px = round((self.width - art.image.width) / 2)
+            py = round((self.height - art.image.height) / 2)
+            image.alpha_composite(art.image, (px, py))
 
-        # Chapter ribbons (drawn after the outro check; there are none in outro).
+        # Chapter ribbons stay pinned above the game (there are none in outro).
         for ribbon in self.schedule:
             if ribbon.start <= index < ribbon.end:
-                draw_ribbon_frame(image, ribbon, index, hold_first_frame=True)
+                art = ribbon.art
+                image.alpha_composite(art.image, (18 - art.pad, 50 - art.pad))
                 break
 
         return image.convert("RGB")
 
 
 # ── Encoding / previews ────────────────────────────────────────────────────
+def encode_gif(comp: Compositor, out: Path, max_colors: int = 256) -> None:
+    """Encode crisp pixel art with flat (non-dithered) palette mapping.
+
+    Error diffusion adds shimmer to the static patterned shell and bloats the
+    GIF by several megabytes, while flat mapping keeps the terminal art sharp.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise SystemExit("ffmpeg is required to encode the GIF")
+    filters = (
+        "[0:v]split[a][b];"
+        f"[a]palettegen=max_colors={max_colors}:stats_mode=full:reserve_transparent=0[p];"
+        "[b][p]paletteuse=dither=none:diff_mode=rectangle"
+    )
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{comp.width}x{comp.height}",
+        "-r",
+        str(comp.fps),
+        "-i",
+        "-",
+        "-filter_complex",
+        filters,
+        "-loop",
+        "0",
+        str(out),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    assert proc.stdin is not None
+    try:
+        for index in range(comp.total):
+            proc.stdin.write(comp.frame_bytes(index))
+    finally:
+        proc.stdin.close()
+    if proc.wait() != 0:
+        raise SystemExit(f"ffmpeg exited with status {proc.returncode}")
+
+
 def save_previews(comp: Compositor, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     marks = comp.marks
     f = comp.fps
     picks: list[tuple[str, int]] = [
-        ("01_intro", marks["start"] + round(0.55 * f)),
-        ("02_egg", marks["hatch"] - round(0.55 * f)),
-        ("03_hatch", marks["hatch"] + round(0.50 * f)),
-        ("04_baby_hearts", marks["hatch"] + round(2.70 * f)),
-        ("05_child_clean", marks["child"] + round(2.25 * f)),
-        ("06_teen_evolve", marks["teen"] + round(0.65 * f)),
-        ("07_play", marks["play"] + round(1.75 * f)),
-        ("08_play_result", marks["play_done"] + round(0.35 * f)),
-        ("09_adult", marks["adult"] + round(0.65 * f)),
-        ("10_spark", marks["form_spark"] + round(0.45 * f)),
-        ("11_dewdrop", marks["form_dewdrop"] + round(0.45 * f)),
-        ("12_pebble", marks["form_pebble"] + round(0.45 * f)),
-        ("13_elder", marks["elder"] + round(0.65 * f)),
-        ("14_night", marks["night"] + round(1.45 * f)),
-        ("15_morning", marks["sunrise"] + round(0.50 * f)),
-        ("16_outro", marks["outro"] + round(1.00 * f)),
+        ("01_hook_classic", marks["look_classic"] + 6),
+        ("02_hook_ember_cut", marks["look_ember"] + 0),
+        ("03_hook_ember", marks["look_ember"] + 6),
+        ("04_hook_tide", marks["look_tide"] + 6),
+        ("05_hook_sprout", marks["look_sprout"] + 6),
+        ("06_hook_floaty", marks["look_floaty"] + 6),
+        ("07_title", marks["title"] + round(0.45 * f)),
+        ("08_egg", marks["hatch"] - round(0.55 * f)),
+        ("09_hatch", marks["hatch"] + round(0.45 * f)),
+        ("10_baby_meal", marks["feed"] + round(0.55 * f)),
+        ("11_baby_cuddle", marks["cuddle"] + round(0.55 * f)),
+        ("12_child_clean", marks["clean"] + round(0.65 * f)),
+        ("13_teen_evolve", marks["teen"] + round(0.55 * f)),
+        ("14_play", marks["play"] + round(1.35 * f)),
+        ("15_play_result", marks["play_done"] + round(0.45 * f)),
+        ("16_adult", marks["adult"] + round(0.55 * f)),
+        ("17_spark", marks["form_spark"] + round(0.45 * f)),
+        ("18_dewdrop", marks["form_dewdrop"] + round(0.45 * f)),
+        ("19_pebble", marks["form_pebble"] + round(0.45 * f)),
+        ("20_elder", marks["elder"] + round(0.55 * f)),
+        ("21_elder_pat", marks["pat"] + round(0.55 * f)),
+        ("22_night", marks["night"] + round(1.35 * f)),
+        ("23_morning", marks["sunrise"] + round(0.45 * f)),
+        ("24_outro", marks["outro"] + round(1.00 * f)),
     ]
     paths: list[Path] = []
     for name, idx in picks:
@@ -345,7 +404,11 @@ def main(argv: list[str]) -> int:
         )
 
     previews = save_previews(comp, args.preview_dir)
-    contact_sheet(previews, args.preview_dir / "contact-sheet.png")
+    contact_sheet(
+        previews,
+        args.preview_dir / "contact-sheet.png",
+        thumb_size=(500, 280),
+    )
     print(f"previews: {len(previews)} frames + contact-sheet.png in {args.preview_dir}")
     if args.preview:
         return 0

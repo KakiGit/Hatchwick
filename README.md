@@ -11,13 +11,8 @@
 </p>
 
 <p align="center">
-  <img src="assets/termagotchi.gif" alt="Termagotchi demo: Mochi hatches and grows from Egg to Elder, plays Catch the Stars, and sleeps under the stars in the terminal." width="1000">
+  <img src="assets/termagotchi.gif" alt="Termagotchi intro: one strolling pet swaps through Classic, Ember, Tide, Sprout and Floaty looks with matching shells, then Mochi hatches and grows from Egg to Elder, plays Catch the Stars, and sleeps under the stars in the terminal." width="1000">
 </p>
-
-<p align="center">
-  <img src="assets/shells-journal.gif" alt="Termagotchi shells cycling through Meadow Mint, Berry Pop, Sky Scout, Honey Sun, Twilight Plum and Frameless, then unfolding the Pocket Journal directly inside the shell." width="1000">
-</p>
-<p align="center"><em>Six shells and the Pocket Journal, recorded from the real app.</em></p>
 
 > **Hatch** a new companion. Raise it through six life stages over about 48 hours. Feed it, play with it, keep it clean and well-rested — right inside your terminal, powered by [Termforge](https://github.com/KakiGit/termforge).
 
@@ -33,7 +28,7 @@
 
 | | |
 | --- | --- |
-| 🥚 **A pet that grows with you** | Egg → Baby → Child → Teen → Adult → Elder over ~48 real hours. Pick from five sprite families — Classic, Floaty, Ember, Tide, or Sprout — at the start of every generation, with auto-suggested names and a rolled palette. |
+| 🥚 **A pet that grows with you** | Egg → Baby → Child → Teen → Adult → Elder over ~48 real hours. Pick from five sprite families — Classic, Floaty, Ember, Tide, or Sprout — at the start of every generation, with auto-suggested names and a rolled palette. [Meet the five companions ↓](#meet-the-five-companions) |
 | 🍓 **Care that feels alive** | Feed, treat, play, clean, sleep, heal, train, and pet. Needs show through expressions, thought bubbles, particles, weather-like ambience, and a living pixel meadow — not a spreadsheet. |
 | 🖼️ **Switchable shells** | **Meadow Mint** is the default green shell; press `T` to preview Berry Pop, Sky Scout, Honey Sun, Twilight Plum, or Frameless too. Patterned shell panels and pixel-art stickers frame the meadow, rounded keys are built into the lower deck, and the Pocket Journal unfolds directly on the shell screen with its tabs in the header and its controls in the lower lip. Your choice is remembered separately from the pet save. |
 | 🎮 **Catch the Stars** | An 18-second pixel mini-game with a gliding basket, fruit, stars, rare Golden Stars, combo bonuses, 1–3 star ratings, and a proper result card. |
@@ -42,6 +37,47 @@
 | 🐣 **Three adult forms** | Training and care mistakes decide whether your pet becomes a **Spark**, **Dewdrop**, or **Pebble** — each with its own palette and adult/elder art. |
 | 💾 **Crash-safe saves** | Versioned checksummed text saves, atomic writes, backup recovery, and automatic migration from legacy pre-rename saves. |
 | 🪶 **Tiny and fast** | Written in Rust 2024 with original pixel art, powered by [Termforge](https://github.com/KakiGit/termforge) and `crossterm` — just two direct crates. |
+
+---
+
+<a id="meet-the-five-companions"></a>
+## 🐾 Meet the five companions
+
+Every generation begins with one of five little souls. Each has their own look, palette, six life stages, and a voice of their own.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/companions/clover.png" alt="Clover the Classic companion: Egg, Baby, Child, Teen, Adult, and Elder stages inside the Meadow Mint shell." width="480"><br>
+      <b>Clover · Classic — The Meadow Regular</b><br>
+      A round, steady little soul who loves snacks, routines, and slow evening walks. Easygoing, affectionate, and always happy to see you.
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/companions/cinder.png" alt="Cinder the Ember companion: Egg, Baby, Child, Teen, Adult, and Elder stages inside the Honey Sun shell." width="480"><br>
+      <b>Cinder · Ember — The Hearth Keeper</b><br>
+      Born from a spark on the coldest night, with a flame tail that glows brighter when loved ones come home. Brave, spirited, protective, and secretly soft.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/companions/coral.png" alt="Coral the Tide companion: Egg, Baby, Child, Teen, Adult, and Elder stages inside the Sky Scout shell." width="480"><br>
+      <b>Coral · Tide — The Shoreline Scamp</b><br>
+      Washed in with the morning tide, collecting shells, songs, and shiny trinkets across the meadow. Playful, social, dramatic, and quick to laugh.
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/companions/fern.png" alt="Fern the Sprout companion: Egg, Baby, Child, Teen, Adult, and Elder stages inside the Berry Pop shell." width="480"><br>
+      <b>Fern · Sprout — The Garden Friend</b><br>
+      Grown from a seed dropped by a passing star, wearing new leaves like a tiny crown. Patient, thoughtful, nurturing, and quietly stubborn.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="assets/companions/wisp.png" alt="Wisp the Floaty companion: Egg, Baby, Child, Teen, Adult, and Elder stages inside the Twilight Plum shell." width="480"><br>
+      <b>Wisp · Floaty — The Daydreamer</b><br>
+      Drifted in on a bedtime wish, following a little wisp wherever wonder leads. Gentle, curious, sleepy, and deeply loyal.
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -198,11 +234,12 @@ src/store.rs             save codec, checksums, atomic writes, recovery, migrati
 src/ui/                  symbol bars, pixel scenes, sprites, pixel helpers
 src/ui/journal.rs        Pocket Journal tabs and detail pages
 src/ui/result.rs         Catch the Stars result card
-src/recorder.rs          opt-in deterministic captures for the README GIFs
-assets/                  README GIF, sprites, and Blender model exports
+src/recorder.rs          opt-in deterministic captures for the README GIF + portraits
+assets/                  README GIF, companion portraits, sprites, and Blender exports
+assets/companions/       Five companion portraits showing every life stage
 assets/models/           Blender source scene + deterministic .tmesh export
 tools/blender/           Blender model builder used through Blender Lab MCP
-tools/record-gif/        Termagotchi GIF storyboards; rendering/encoding via termrec
+tools/record-gif/        Termagotchi GIF + portrait builders; rendering via termrec
 .github/FUNDING.yml      GitHub Sponsors button configuration
 .github/workflows/       CI and cross-platform release workflows
 ```
@@ -211,9 +248,11 @@ The reusable engine lives in its own repository: **[KakiGit/termforge](https://g
 
 The game rules have no terminal, filesystem, or clock dependency. `Game::advance(seconds)` and `Game::apply(action)` are pure state transitions; `App` implements Termforge's `ShellGame` trait and turns events into animation effects and messages. `Engine::start()` enters the terminal and creates the single `EngineGraphics` context (resolution mode + GPU/CPU backend), then `Engine::run_game(&mut app)` drives the loop. Every pixel scene goes through that shared context; Termforge's terminal layer diffs cells and emits only changes in one buffered write per frame. A dedicated input thread timestamps terminal events, the engine integrates elapsed simulation time between event timestamps, and `EngineMetrics` tracks FPS, update/draw/present timings, input latency, and backend choice for the F3 overlay and `TERMFORGE_LOG` diagnostics.
 
-### Rebuilding the README GIF
+### Rebuilding the README GIF and companion portraits
 
-The demo banner is a deterministic capture of the real renderer, not a mock-up: the opt-in `demo-recorder` feature drives `App` at 100 × 21 cells and 25 fps, then the shared **[termrec](https://github.com/KakiGit/termrec)** toolkit rasterizes cells, adds chapter ribbons and the outro card, and encodes the GIF. The feature adds no dependencies to the game.
+The demo banner is a deterministic capture of the real renderer, not a mock-up: the opt-in `demo-recorder` feature drives `App` at 100 × 28 cells and 25 fps. It opens with a cold-open lookbook hook — the same strolling pet swaps through all five sprite families and matching handheld shells on every beat — then cuts to the full Egg → Elder lifecycle, care actions, Catch the Stars mini-game, night sleep, sunrise, and outro card. The shared **[termrec](https://github.com/KakiGit/termrec)** toolkit rasterizes cells, adds chapter ribbons and the outro card, and the storyboard encodes the GIF. The feature adds no dependencies to the game.
+
+The five companion portraits are captured from the same real app at 100 × 28 cells: each family in its matching shell, with Egg through Elder arranged as a stage board and the speech bubble hidden.
 
 ```sh
 python3 -m pip install -r tools/record-gif/requirements.txt
@@ -222,13 +261,12 @@ python3 -m pip install -e ../termrec
 
 # Lifecycle tour -> assets/termagotchi.gif
 cargo run --release --features demo-recorder --bin record-demo -- target/demo-frames
-python3 tools/record-gif/build_gif.py            # writes assets/termagotchi.gif (1000 × 420)
+python3 tools/record-gif/build_gif.py            # writes assets/termagotchi.gif (1000 × 560)
 python3 tools/record-gif/build_gif.py --preview  # QA frames only, no encode
 
-# Shell styles + Journal showcase -> assets/shells-journal.gif
-cargo run --release --features demo-recorder --bin record-styles -- target/style-frames
-python3 tools/record-gif/build_styles_gif.py            # writes assets/shells-journal.gif (1000 × 626)
-python3 tools/record-gif/build_styles_gif.py --preview  # QA frames only, no encode
+# Companion portraits -> assets/companions/*.png
+cargo run --release --features demo-recorder --bin record-cast -- target/cast-frames
+python3 tools/record-gif/build_cast.py           # writes the five 1000 × 560 stage boards
 ```
 
 `ffmpeg` is needed for encoding. See [`tools/record-gif/README.md`](tools/record-gif/README.md) for details.

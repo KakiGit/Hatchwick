@@ -21,8 +21,8 @@ path = "src/bin/record_demo.rs"
 required-features = ["demo-recorder"]
 
 [[bin]]
-name = "record-styles"
-path = "src/bin/record_styles.rs"
+name = "record-cast"
+path = "src/bin/record_cast.rs"
 required-features = ["demo-recorder"]
 
 [dependencies]

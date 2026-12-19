@@ -16,24 +16,20 @@ use crossterm::style::Color;
 
 use crate::app::{App, Mode};
 use crate::game::balance::{ADULT_END, BABY_END, CHILD_END, HATCH_AGE, TEEN_END};
-use crate::game::{Action, ItemKind, MINI_ROWS, Species, Stage};
+use crate::game::{ItemKind, MINI_ROWS, Species, SpriteSet, Stage};
 use crate::rng::Rng;
 use crate::store::Store;
 use crate::ui::{self, SkinId};
 
 pub const FPS: u32 = 25;
 pub const COLS: u16 = 100;
-/// At 21 rows the scene is tall enough for a speech bubble to fit above every
-/// sprite, including the adult and elder forms.
-pub const ROWS: u16 = 21;
+/// At 28 rows the full handheld shell comes alive with generous sky and
+/// meadow room around the screen, matching the shell showcase capture grid.
+pub const ROWS: u16 = 28;
+/// Frames each outfit stays on screen in the cold-open lookbook hook.
+const HOOK_BEAT_FRAMES: usize = 13;
 pub const CELL_W: u32 = 10;
 pub const CELL_H: u32 = 20;
-
-/// The shell-showcase capture is taller so the Journal pages and patterned
-/// side panels have room to breathe.
-pub const STYLE_FPS: u32 = 20;
-pub const STYLE_COLS: u16 = 100;
-pub const STYLE_ROWS: u16 = 28;
 
 const START_NOW: u64 = 1_750_000_000;
 const MINI_SEED: u64 = 1;
@@ -42,7 +38,7 @@ const MINI_FALL_SPEED: f64 = 3.2;
 const MINI_BASKET_SPEED: f64 = 24.0;
 
 struct Mark {
-    name: &'static str,
+    name: String,
     frame: usize,
 }
 
@@ -54,6 +50,10 @@ struct Recorder {
     fps: u32,
     cols: u16,
     rows: u16,
+    /// Hide transient badge-unlock toasts in the lifecycle tour so they never
+    /// collide with the storyboard ribbons or speech bubble. The mini-game
+    /// result card still lists the badges earned in the round.
+    quiet_toasts: bool,
 }
 
 impl Recorder {
@@ -84,24 +84,62 @@ impl Recorder {
             fps,
             cols,
             rows,
+            quiet_toasts: false,
         })
     }
 
     fn new(output_dir: &Path) -> io::Result<Self> {
         let mut r = Self::scaffold(output_dir, COLS, ROWS, FPS, "recording-save.txt")?;
-        // The lifecycle tour keeps the original frameless layout for stable
-        // chapter art; the separate shell storyboard showcases the new skins.
-        r.app.frame_skin = SkinId::Frameless;
+        r.quiet_toasts = true;
+        // The lifecycle tour wears the default Meadow Mint shell so the
+        // opening fit swaps can change both the sprite family and the frame.
+        r.app.frame_skin = SkinId::Meadow;
         // Get to the real Active screen through the real name-entry flow.
         for ch in "Mochi".chars() {
             r.press_char(ch);
         }
         r.press(KeyCode::Enter);
 
+        // Cold open: a happy Child strolling through the meadow while the
+        // lookbook hook swaps sprite family and shell frame in place.
         let g = &mut r.app.game;
-        // Hold the cracked egg long enough for the intro ribbon to hand over
-        // to the EGG stage ribbon before it hatches.
-        g.age = HATCH_AGE - 2.55;
+        g.stage = Stage::Child;
+        g.species = Species::None;
+        g.age = 20.0 * 60.0;
+        g.set_sprite_set(SpriteSet::Classic);
+        g.satiety = 74.0;
+        g.happiness = 86.0;
+        g.energy = 90.0;
+        g.hygiene = 84.0;
+        g.health = 100.0;
+        g.bond = 42.0;
+        g.discipline = 0.0;
+        g.weight = 6.0;
+        g.illness = 0.0;
+        g.sick = false;
+        g.asleep = false;
+        g.alive = true;
+        g.death = None;
+        g.care_mistakes = 0;
+        g.neglect_secs = 0.0;
+        g.cooldowns = [0.0; 4];
+        g.rng = Rng::from_seed(MINI_SEED);
+        r.app.messages.clear();
+        r.app.toasts.clear();
+        r.app.effect = None;
+        Ok(r)
+    }
+
+    /// Reset the real game to the start of the egg lifecycle after the hook.
+    fn reset_to_egg(&mut self) {
+        self.app.game.set_sprite_set(SpriteSet::Classic);
+        self.app.frame_skin = SkinId::Meadow;
+        let g = &mut self.app.game;
+        // Hold the cracked egg long enough for the title and EGG ribbons to
+        // hand over before it hatches.
+        g.stage = Stage::Egg;
+        g.species = Species::None;
+        g.age = HATCH_AGE - 2.40;
         g.satiety = 62.0;
         g.happiness = 72.0;
         g.energy = 88.0;
@@ -119,67 +157,27 @@ impl Recorder {
         g.neglect_secs = 0.0;
         g.cooldowns = [0.0; 4];
         g.rng = Rng::from_seed(MINI_SEED);
-        Ok(r)
+        self.app.messages.clear();
+        self.app.toasts.clear();
+        self.app.effect = None;
+        self.app.mini = None;
+        self.app.anim_time = 0.0;
+        self.app.wander_time = 0.0;
     }
 
-    fn new_styles(output_dir: &Path) -> io::Result<Self> {
-        let mut r = Self::scaffold(
-            output_dir,
-            STYLE_COLS,
-            STYLE_ROWS,
-            STYLE_FPS,
-            "styles-save.txt",
-        )?;
-        r.press(KeyCode::Enter);
-        let g = &mut r.app.game;
-        g.stage = Stage::Child;
-        g.species = Species::None;
-        g.age = 1_800.0;
-        g.generation = 2;
-        g.satiety = 72.0;
-        g.happiness = 82.0;
-        g.energy = 90.0;
-        g.hygiene = 84.0;
-        g.health = 100.0;
-        g.bond = 92.0;
-        g.discipline = 34.0;
-        g.weight = 8.0;
-        g.illness = 0.0;
-        g.sick = false;
-        g.asleep = false;
-        g.alive = true;
-        g.death = None;
-        g.care_mistakes = 0;
-        g.neglect_secs = 0.0;
-        g.cooldowns = [0.0; 4];
-        g.rng = Rng::from_seed(MINI_SEED);
-        for action in [
-            Action::Meal,
-            Action::Meal,
-            Action::Meal,
-            Action::Treat,
-            Action::Clean,
-            Action::Pet,
-            Action::Train,
-        ] {
-            r.app.journal.record_care(action);
-        }
-        r.app.journal.reach_generation(2);
-        r.app.journal.xp = 32;
-        r.app.journal.refresh();
-        r.app.messages.clear();
-        r.app.toasts.clear();
-        r.app.frame_skin = SkinId::Meadow;
-        Ok(r)
+    /// Swap both the sprite family and handheld shell frame in one beat.
+    fn outfit(&mut self, sprite_set: SpriteSet, skin: SkinId) {
+        self.app.game.set_sprite_set(sprite_set);
+        self.app.frame_skin = skin;
     }
 
     fn now(&self) -> u64 {
         START_NOW + (self.frame as f64 / f64::from(self.fps)) as u64
     }
 
-    fn mark(&mut self, name: &'static str) {
+    fn mark(&mut self, name: impl Into<String>) {
         self.marks.push(Mark {
-            name,
+            name: name.into(),
             frame: self.frame,
         });
     }
@@ -228,6 +226,10 @@ impl Recorder {
         let dt = 1.0 / f64::from(self.fps);
         let now = self.now();
         self.app.tick(dt, now);
+        if self.quiet_toasts {
+            self.app.toasts.clear();
+            self.app.toast_age = 0.0;
+        }
         self.write_frame()?;
         self.frame += 1;
         Ok(())
@@ -376,18 +378,36 @@ fn autopilot(app: &App) -> Option<KeyCode> {
 pub fn capture(output_dir: &Path) -> io::Result<()> {
     let mut r = Recorder::new(output_dir)?;
 
-    // ── Egg: cracked, wobbling hard, then hatching ──────────────────────────
+    // ── Cold-open lookbook hook: same stroll, a new fit every beat ──────────
     r.mark("start");
+    r.mark("look_classic");
+    r.run(HOOK_BEAT_FRAMES)?;
+    for (mark, sprite_set, skin) in [
+        ("look_ember", SpriteSet::Ember, SkinId::Honey),
+        ("look_tide", SpriteSet::Tide, SkinId::Sky),
+        ("look_sprout", SpriteSet::Sprout, SkinId::Berry),
+        ("look_floaty", SpriteSet::Floaty, SkinId::Twilight),
+    ] {
+        r.outfit(sprite_set, skin);
+        r.mark(mark);
+        r.run(HOOK_BEAT_FRAMES)?;
+    }
+
+    // ── Title + Egg: cut to the real lifecycle from a cracked egg ───────────
+    r.mark("title");
+    r.reset_to_egg();
     r.run_until_stage(Stage::Baby, 120)?;
     r.mark("hatch");
-    r.run_seconds(1.55)?;
+    r.run_seconds(1.30)?;
 
     // ── Baby: meal crumbs, then hearts ──────────────────────────────────────
+    r.mark("feed");
     r.press_char('1');
-    r.run_seconds(1.35)?;
+    r.run_seconds(1.20)?;
     r.reset_cooldowns();
+    r.mark("cuddle");
     r.press_char('8');
-    r.run_seconds(1.40)?;
+    r.run_seconds(1.25)?;
 
     // ── Child: evolve, confetti, bubble bath ────────────────────────────────
     {
@@ -397,9 +417,10 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     }
     r.run_until_stage(Stage::Child, 40)?;
     r.mark("child");
-    r.run_seconds(1.35)?;
+    r.run_seconds(1.20)?;
+    r.mark("clean");
     r.press_char('4');
-    r.run_seconds(1.75)?;
+    r.run_seconds(1.55)?;
 
     // ── Teen: evolve, then a short, winning round of Catch the Stars ────────
     {
@@ -409,7 +430,7 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     }
     r.run_until_stage(Stage::Teen, 40)?;
     r.mark("teen");
-    r.run_seconds(1.30)?;
+    r.run_seconds(1.20)?;
 
     {
         let g = &mut r.app.game;
@@ -438,10 +459,10 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     println!("mini-game: {mini_frames} frames, final message: {final_message}");
     r.mark("play_done");
     if r.app.mode == Mode::MiniResult {
-        r.run_seconds(1.15)?;
+        r.run_seconds(1.05)?;
         r.press(KeyCode::Enter);
     }
-    r.run_seconds(0.50)?;
+    r.run_seconds(0.40)?;
 
     // ── Adult: Spark, then flash through Dewdrop and Pebble ─────────────────
     {
@@ -453,14 +474,14 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     }
     r.run_until_stage(Stage::Adult, 40)?;
     r.mark("adult");
-    r.run_seconds(1.15)?;
+    r.run_seconds(1.05)?;
 
     r.reset_cooldowns();
     r.app.game.satiety = 50.0;
     r.app.game.happiness = 78.0;
     r.press_char('2');
     r.mark("form_spark");
-    r.run_seconds(1.2)?;
+    r.run_seconds(1.05)?;
 
     r.app.game.species = Species::Dewdrop;
     r.reset_cooldowns();
@@ -468,14 +489,14 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     r.app.game.happiness = 80.0;
     r.press_char('2');
     r.mark("form_dewdrop");
-    r.run_seconds(1.2)?;
+    r.run_seconds(1.05)?;
 
     r.app.game.species = Species::Pebble;
     r.reset_cooldowns();
     r.app.game.happiness = 80.0;
     r.press_char('8');
     r.mark("form_pebble");
-    r.run_seconds(1.2)?;
+    r.run_seconds(1.05)?;
 
     // ── Elder: evolve, crown, one gentle pat ────────────────────────────────
     {
@@ -487,18 +508,19 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     }
     r.run_until_stage(Stage::Elder, 40)?;
     r.mark("elder");
-    r.run_seconds(1.25)?;
+    r.run_seconds(1.10)?;
     r.reset_cooldowns();
     r.app.game.happiness = 90.0;
+    r.mark("pat");
     r.press_char('8');
-    r.run_seconds(1.45)?;
+    r.run_seconds(1.30)?;
     r.run(6)?; // let the last hearts fade
 
     // ── Night: tuck in under the stars, then wake for morning ───────────────
     r.app.game.energy = 55.0;
     r.press_char('5');
     r.mark("night");
-    r.run(76)?;
+    r.run(68)?;
     r.press_char('5');
     r.mark("sunrise");
     r.run(24)?;
@@ -520,46 +542,117 @@ pub fn capture(output_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Deterministic capture for the shell showcase GIF. The skin is switched
-/// directly (never through the picker overlay) so every frame shows the
-/// finished UI, and the Journal is opened through the real `J` key.
-pub fn capture_styles(output_dir: &Path) -> io::Result<()> {
-    let mut r = Recorder::new_styles(output_dir)?;
-    r.mark("start");
-    r.run_seconds(1.9)?;
-
-    let styles = [
-        ("berry", SkinId::Berry, 1.25),
-        ("sky", SkinId::Sky, 1.25),
-        ("honey", SkinId::Honey, 1.25),
-        ("twilight", SkinId::Twilight, 1.25),
-        ("frameless", SkinId::Frameless, 1.45),
-        ("meadow_return", SkinId::Meadow, 1.0),
-    ];
-    for (name, skin, hold) in styles {
-        r.app.frame_skin = skin;
-        r.mark(name);
-        r.run_seconds(hold)?;
+fn cast_age(stage: Stage) -> f64 {
+    match stage {
+        Stage::Egg => HATCH_AGE - 20.0,
+        Stage::Baby => HATCH_AGE + 120.0,
+        Stage::Child => BABY_END + 1_200.0,
+        Stage::Teen => CHILD_END + 3_600.0,
+        Stage::Adult => TEEN_END + 20_000.0,
+        Stage::Elder => ADULT_END + 1_800.0,
     }
+}
 
-    r.press_char('j');
-    r.mark("journal");
-    r.run_seconds(2.3)?;
-    r.press_char('2');
-    r.mark("journal_guide");
-    r.run_seconds(1.7)?;
-    r.press_char('4');
-    r.mark("journal_wishes");
-    r.run_seconds(1.7)?;
-    r.mark("end");
+/// Deterministic still frames for the five companion portraits: every sprite
+/// family in its matching shell across all six life stages, with the speech
+/// bubble hidden and the pet centered front-facing.
+pub fn capture_cast(output_dir: &Path) -> io::Result<()> {
+    let mut r = Recorder::scaffold(output_dir, COLS, ROWS, FPS, "cast-save.txt")?;
+    r.press(KeyCode::Enter);
+    r.app.capture_mode = true;
+    r.app.anim_time = 0.0;
+    r.app.wander_time = 0.0;
+    r.app.night = 0.0;
+
+    let cast = [
+        (
+            "Clover",
+            "clover",
+            SpriteSet::Classic,
+            SkinId::Meadow,
+            Species::Dewdrop,
+        ),
+        (
+            "Cinder",
+            "cinder",
+            SpriteSet::Ember,
+            SkinId::Honey,
+            Species::Spark,
+        ),
+        (
+            "Coral",
+            "coral",
+            SpriteSet::Tide,
+            SkinId::Sky,
+            Species::Pebble,
+        ),
+        (
+            "Fern",
+            "fern",
+            SpriteSet::Sprout,
+            SkinId::Berry,
+            Species::Dewdrop,
+        ),
+        (
+            "Wisp",
+            "wisp",
+            SpriteSet::Floaty,
+            SkinId::Twilight,
+            Species::Dewdrop,
+        ),
+    ];
+    let stages = [
+        ("egg", Stage::Egg),
+        ("baby", Stage::Baby),
+        ("child", Stage::Child),
+        ("teen", Stage::Teen),
+        ("adult", Stage::Adult),
+        ("elder", Stage::Elder),
+    ];
+    for (name, prefix, set, skin, species) in cast {
+        r.outfit(set, skin);
+        r.app.game.name = name.to_string();
+        r.app.game.generation = 1;
+        for (stage_label, stage) in stages {
+            {
+                let g = &mut r.app.game;
+                g.stage = stage;
+                g.species = species;
+                g.age = cast_age(stage);
+                g.satiety = 86.0;
+                g.happiness = 92.0;
+                g.energy = 90.0;
+                g.hygiene = 88.0;
+                g.health = 100.0;
+                g.bond = 100.0;
+                g.discipline = 60.0;
+                g.weight = 6.0;
+                g.illness = 0.0;
+                g.sick = false;
+                g.asleep = false;
+                g.alive = true;
+                g.death = None;
+                g.care_mistakes = 0;
+                g.neglect_secs = 0.0;
+                g.cooldowns = [0.0; 4];
+                g.rng = Rng::from_seed(MINI_SEED);
+            }
+            r.app.messages.clear();
+            r.app.toasts.clear();
+            r.app.effect = None;
+            r.mark(format!("{prefix}_{stage_label}"));
+            r.write_frame()?;
+            r.frame += 1;
+        }
+    }
 
     r.out.flush()?;
     r.write_manifest(output_dir)?;
     println!(
-        "captured {} frames ({:.2}s) at {} fps -> {}",
+        "captured {} cast frames at {} × {} cells -> {}",
         r.frame,
-        r.frame as f64 / f64::from(r.fps),
-        r.fps,
+        r.cols,
+        r.rows,
         output_dir.display()
     );
     Ok(())
